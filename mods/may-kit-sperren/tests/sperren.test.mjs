@@ -1,17 +1,21 @@
-// node --test mods/may-kit-sperren/tests
+// node --test mods/may-kit-sperren/tests/sperren.test.mjs  (a folder as argument fails on Node 22)
 // Which command takes which lock: the classification decides who waits, so a false match blocks
 // a session for nothing (2026-11-13: "git pull" inside a grep pattern) and a missed one lets two
 // sessions collide.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich } from "../hooks/sperren.mjs";
 
 const bash = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } });
 
 test("git: only commands that write the index lock, and only at command position", () => {
   assert.deepEqual(bash('git commit --only a.ts -m "fix: git pull geht nicht"').bereiche, ["git"]);
-  assert.deepEqual(bash('cd "C:/x/y" && git add a.ts').bereiche, ["git"]);
-  assert.deepEqual(bash("git -C ../other commit -m x").bereiche, ["git"]);
+  assert.deepEqual(bash('cd "sub" && git add a.ts').bereiche, ["git"]);
+  assert.deepEqual(bash('cd "pfad mit leerzeichen" && git add a.ts').bereiche, ["git"], "unknown dir: assume this repo");
+  assert.deepEqual(bash("git -C sub/dir commit -m x").bereiche, ["git"]);
+  assert.deepEqual(bash("GIT_EDITOR=true git rebase --continue").bereiche, ["git"]);
+  assert.deepEqual(bash("git --no-pager stash").bereiche, ["git"]);
   assert.deepEqual(bash("Set-Location x; if ($?) { git commit -m x }").bereiche, ["git"]);
   // free: push, fetch, reading commands, merge scripts in their own worktree
   assert.deepEqual(bash("git push origin MariusMay").bereiche, []);
@@ -81,4 +85,50 @@ test("the lock CLI is never locked by its own arguments", () => {
   assert.equal(gueltigerBereich("functions-send-expose"), true);
   assert.equal(gueltigerBereich("dbtest"), true);
   assert.equal(gueltigerBereich("irgendwas"), false);
+});
+
+// Review 2026-11-13 (Commit 3b0c691): cases the first version got wrong.
+test("multi-line quoted strings are data, and what follows them is a command again", () => {
+  assert.equal(bash('git commit -m "a\nb" && git stash && echo "x y"').baum, true);
+  assert.deepEqual(bash('git commit -m "Titel\n\nText" ; npx supabase db push ; echo "fertig jetzt"').bereiche, ["git", "datenbank"]);
+  assert.equal(bash('git commit --only a.ts -m "fix\n\ngit pull ist jetzt frei\nmehr"').baum, false);
+  assert.equal(bash("git commit -m 'eins\nzwei' && echo 'drei vier'").baum, false);
+  // unclosed quote: data up to the end
+  assert.equal(bash('echo "git stash').baum, false);
+  // PowerShell: backtick escape and doubled single quote
+  assert.equal(bash('git commit -m "sagt `"git pull`" dazu"').baum, false);
+  assert.equal(bash("git commit -m 'it''s git pull time'").baum, false);
+});
+
+test("heredoc terminated as EOF) inside $(…)", () => {
+  assert.equal(bash("git commit -F - <<'EOF'\ntext\ngit stash weg\nEOF\n").baum, false);
+  const u = "git commit -m \"$(cat <<'EOF'\ngit stash weg\nEOF)\"";
+  assert.equal(bash(u).baum, false);
+  assert.deepEqual(bash(u).bereiche, ["git"]);
+});
+
+test("the lock CLI counts only as a command of its own", () => {
+  assert.equal(cliAufruf('grep -rn "sperren.mjs freigeben" docs'), null);
+  assert.equal(cliAufruf("rg 'sperren.mjs nehmen git'"), null);
+  assert.equal(cliAufruf('git commit -m "docs: sperren.mjs nehmen datenbank erklaert"'), null);
+  assert.deepEqual(cliAufruf('cd x && node .claude/hooks/sperren.mjs nehmen git "Kette"'), { aktion: "nehmen", bereich: "git", grund: "Kette" });
+});
+
+test("git in another repository shares nothing with this one", () => {
+  const ausserhalb = resolve(process.cwd(), "..", "anderes-repo").replace(/\\/g, "/");
+  assert.deepEqual(bash(`git -C ${ausserhalb} stash`).bereiche, []);
+  assert.equal(bash(`git -C ${ausserhalb} checkout -b x`).baum, false);
+  assert.equal(bash("cd ../anderes-repo && git checkout -b feat").baum, false);
+  assert.equal(bash("cd ../anderes-repo && git commit -m x; cd - ; git stash").baum, true, "cd - is unknown: assume this repo");
+  assert.equal(bash("git -C $HOME/x stash").baum, true, "a path with a variable counts as this repo");
+});
+
+test("supabase with version and global options; remote migration up/down writes dev", () => {
+  assert.deepEqual(bash("npx supabase@2.93.0 db push").bereiche, ["datenbank"]);
+  assert.deepEqual(bash("npx supabase --workdir x db push").bereiche, ["datenbank"]);
+  assert.deepEqual(bash("npx supabase --debug functions deploy x").bereiche, ["functions-x"]);
+  assert.deepEqual(bash("npx supabase migration up --linked").bereiche, ["datenbank"]);
+  assert.deepEqual(bash("npx supabase migration up").bereiche, ["dbtest"]);
+  // a release wrapped in another shell still locks (matched on the raw text, a false match costs little)
+  assert.deepEqual(bash('powershell -NoProfile -Command ".\\scripts\\merge.ps1 -' + 'Production"').bereiche, ["release"]);
 });

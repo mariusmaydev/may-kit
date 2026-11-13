@@ -7,12 +7,15 @@
  * release lock blocked every other session):
  *
  *   git         commands that write the index (add, commit, merge, rebase …) — seconds.
- *               push, fetch and merge scripts that work in their own worktree are free.
+ *               push, fetch and merge scripts that work in their own worktree are free, and so is git
+ *               in another repository (judged per command segment, following cd and -C).
  *   datenbank   writes to the shared remote dev database (db push, migration repair).
  *   dbtest      the local database stack (start/stop, db reset/diff, npm run db:test).
  *               Read-only and file-only commands (migration list/new, gen types) are free.
  *   functions-<name>  one lock per edge function; a deploy without a name locks all ("functions").
- *   release     the release command itself (merge.ps1 -Production), never a whole chain.
+ *   release     the release command itself (merge.ps1 -Production), never a whole chain; matched on the raw
+ *               text as well, so a release wrapped in `powershell -Command "…"` locks (a grep for the
+ *               words locks too — that costs little).
  *   pakete      npm install and friends (node_modules).
  *   schwerlast  type check and full test suite (memory only; usually off on big machines).
  *   baum        no lock: blocks commands that rewrite other sessions' uncommitted files
@@ -41,7 +44,7 @@
  *
  * Fail-open on purpose: a broken lock hook must never stop work.
  */
-import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync, writeSync, renameSync } from "node:fs";
 import { join, relative, isAbsolute, resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -57,55 +60,93 @@ const AUFRAEUMEN = 24 * 60 * MIN;
 
 // ---------- classification (pure, exported for the tests) ----------
 
-// A command word stands at the start or after a separator: ; & | ( ) { } newline, or a shell keyword.
-const VOR = String.raw`(?:^|[;&|(){}\n]|\bthen\b|\bdo\b|\belse\b)\s*(?:&\s*)?`;
-// git's own options before the subcommand: -C <dir>, -c <key=value>, --no-pager, --git-dir=…
-const GIT_OPT = String.raw`(?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))*`;
-const git = (befehle, rest = "") => new RegExp(`${VOR}git(?:\\.exe)?${GIT_OPT}\\s+(?:${befehle})(?![\\w-])${rest}`, "i");
+// supabase with an optional version (npx supabase@2) and global options before the subcommand.
+const SB = String.raw`\bsupabase(?:@\S+)?(?:\s+--(?:workdir|profile|network-id)\s+\S+|\s+--?[\w-]+(?:=\S+)?)*`;
 
 export const BEREICHE = {
-  git: [git("add|commit|merge|rebase|cherry-pick|revert|am|apply|mv|rm|stash|reset|restore|checkout|switch|pull")],
-  datenbank: [/\bsupabase\s+(?:db\s+push|migration\s+repair)\b/, /\bnpm\s+run\s+db:push\b/],
+  // git is judged per command segment (gitBefehle), so a commit in another repo stays free
+  git: [],
+  datenbank: [
+    new RegExp(String.raw`${SB}\s+(?:db\s+push|migration\s+repair)\b`),
+    new RegExp(String.raw`${SB}\s+migration\s+(?:up|down)\b(?=[^\n;&|]*--(?:linked|db-url)\b)`),
+    /\bnpm\s+run\s+db:push\b/,
+  ],
   dbtest: [
-    /\bsupabase\s+(?:start|stop|test\s+db|db\s+(?:reset|diff|pull|start)|migration\s+(?:up|down|squash))\b/,
+    new RegExp(String.raw`${SB}\s+(?:start|stop|test\s+db|db\s+(?:reset|diff|pull|start)|migration\s+squash)\b`),
+    new RegExp(String.raw`${SB}\s+migration\s+(?:up|down)\b(?![^\n;&|]*--(?:linked|db-url)\b)`),
     /\bnpm\s+run\s+db:(?:test|stop|reset)\b/,
   ],
+  // matched on the raw text too: a release wrapped in `powershell -Command "…"` must still lock
   release: [/\bmerge\.ps1\b[^\n;&|]*-Production\b/i],
   pakete: [/\bnpm\s+(?:install|i|ci|uninstall|un|update|add)\b/, /\bnpm\s+run\s+icons:generate\b/],
   schwerlast: [/\bnpm\s+run\s+(?:verify|verify:release|typecheck|test)(?![\w:-])/],
 };
 
-/** Commands that rewrite files of other sessions; blocked while another session is active (area "baum"). */
-export const BAUM = [
-  git("stash", String.raw`(?!\s+(?:list|show)\b)`),
-  git("reset", String.raw`(?=[^\n;&|]*--(?:hard|merge|keep)\b)`),
-  git("checkout|switch|pull|clean"),
-  git("restore", String.raw`(?![^\n;&|]*--staged\b(?![^\n;&|]*--worktree))`),
-];
+/** git subcommands that write the shared index. */
+const INDEX = new Set(["add", "commit", "merge", "rebase", "cherry-pick", "revert", "am", "apply", "mv", "rm", "stash", "reset", "restore", "checkout", "switch", "pull"]);
 
 /** Options of `supabase functions deploy` that take a value: the value is no function name. */
 const WERT_OPTIONEN = new Set(["--project-ref", "--import-map", "--jobs", "-j", "--workdir", "--env-file", "--profile", "--network-id", "-o", "--output"]);
 
 /**
- * The command text with everything removed that is data, not a command: quoted strings that contain
- * whitespace (commit messages, grep patterns, script bodies), heredoc and here-string bodies, and the
- * lock CLI's own arguments. A quoted string without whitespace (a path) stays, unquoted.
+ * The command text with everything removed that is data, not a command: heredoc and here-string bodies,
+ * and quoted strings that contain whitespace (commit messages, grep patterns, script bodies) — also over
+ * several lines, with \" and `" inside double quotes and '' inside single quotes. An unclosed quote is data
+ * up to the end. A quoted string without whitespace (a path) stays, unquoted.
  */
-export function bereinigen(text) {
+export function ohneDaten(text) {
   let t = String(text || "");
-  t = t.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\s|$)/g, "<<H"); // bash heredoc
+  // bash heredoc; the terminator stands alone on its line, also as `EOF)` inside $(…)
+  t = t.replace(/<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\)|\r?\n|$)/g, "<<H");
   t = t.replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, '""'); // PowerShell here-string
-  t = t.replace(/'([^'\n]*)'|"((?:[^"\\\n]|\\.)*)"/g, (m, a, b) => {
-    const inhalt = a ?? b;
-    return /\s/.test(inhalt) ? '""' : inhalt;
-  });
-  return t.replace(/node\s+\S*sperren\.mjs[^\n;&|]*/g, " ");
+  let aus = "";
+  for (let i = 0; i < t.length; ) {
+    const q = t[i];
+    if (q !== "'" && q !== '"') {
+      aus += q;
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    let inhalt = "";
+    let zu = false;
+    while (j < t.length) {
+      const d = t[j];
+      if (q === '"' && (d === "\\" || d === "`") && j + 1 < t.length) {
+        inhalt += t[j + 1];
+        j += 2;
+        continue;
+      }
+      if (d === q) {
+        if (q === "'" && t[j + 1] === "'") {
+          inhalt += "'";
+          j += 2;
+          continue;
+        }
+        zu = true;
+        break;
+      }
+      inhalt += d;
+      j++;
+    }
+    aus += !zu || /\s/.test(inhalt) ? '""' : inhalt;
+    i = zu ? j + 1 : t.length;
+  }
+  return aus;
+}
+
+/** The lock CLI at command position in data-free text: its own arguments never count as commands. */
+const CLI = /(^|[;&|(){}\n])(\s*(?:&\s*)?)node(?:\.exe)?\s+\S*sperren\.mjs\b[^\n;&|]*/g;
+
+/** `ohneDaten` plus the lock CLI removed: what the area patterns see. */
+export function bereinigen(text) {
+  return ohneDaten(text).replace(CLI, "$1$2 ");
 }
 
 /** Function names a `supabase functions deploy` deploys; "*" for a deploy without a name (all). */
 export function functionsNamen(bereinigt) {
   const namen = [];
-  for (const m of bereinigt.matchAll(/\bsupabase\s+functions\s+deploy\b([^\n;&|]*)/g)) {
+  for (const m of bereinigt.matchAll(new RegExp(String.raw`${SB}\s+functions\s+deploy\b([^\n;&|]*)`, "g"))) {
     const teile = m[1].trim().split(/\s+/).filter(Boolean);
     const eigene = [];
     for (let i = 0; i < teile.length; i++) {
@@ -121,21 +162,74 @@ export function functionsNamen(bereinigt) {
   return namen;
 }
 
+// One git call at the start of a segment, after env assignments and wrappers (env, time, nice, xargs, !).
+const GIT_AUFRUF =
+  /^\s*(?:&\s*)?(?:(?:env|time|nice|command|xargs|sudo|!)\s+|[A-Za-z_]\w*=\S*\s+)*(?:\S*[\\/])?git(?:\.exe)?((?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))*)\s+([\w-]+)([^\n]*)$/i;
+const CD = /^\s*(?:cd|Set-Location|sl|pushd|Push-Location)(?:\s+-(?:Path|LiteralPath))?\s+(\S+)/i;
+
+/** A path as Git Bash or PowerShell writes it, absolute; null when it depends on the shell ($VAR, ~). */
+function pfadAus(p, basis) {
+  if (!p || p === "\"\"" || p === "-" || /[$~%]/.test(p)) return null;
+  const win = p.replace(/^\/([a-z])\//i, (_, l) => `${l.toUpperCase()}:/`);
+  if (basis === null && !isAbsolute(win)) return null; // relative to an unknown directory
+  return resolve(basis ?? ".", win);
+}
+
+function innerhalb(pfad, wurzel) {
+  if (pfad === null) return true; // unknown: assume this repo, lock rather than not
+  const rel = relative(wurzel, pfad);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * The git calls of a command that touch this repo: per segment, following `cd` and `-C`. A git call into
+ * another repository (may-kit, the app repos) shares neither index nor working tree and stays free.
+ */
+export function gitBefehle(bereinigt, start = root, wurzel = root) {
+  const treffer = [];
+  let hier = start;
+  for (const segment of bereinigt.split(/&&|\|\||[;&|\n(){}]|\bthen\b|\bdo\b|\belse\b/)) {
+    const cd = segment.match(CD);
+    if (cd) {
+      // an unknown target (`cd -`, `cd $X`, a quoted path with spaces) makes the directory unknown
+      hier = pfadAus(cd[1], hier);
+      continue;
+    }
+    const m = segment.match(GIT_AUFRUF);
+    if (!m) continue;
+    const c = m[1].match(/-C\s+(\S+)/);
+    const ziel = c ? pfadAus(c[1], hier) : hier;
+    if (!innerhalb(ziel, wurzel)) continue;
+    treffer.push({ sub: m[2].toLowerCase(), rest: m[3] });
+  }
+  return treffer;
+}
+
+/** Whether a git call rewrites files of other sessions (area "baum"). */
+export function schreibtBaum({ sub, rest }) {
+  if (sub === "stash") return !/^\s+(?:list|show)\b/.test(rest);
+  if (sub === "reset") return /--(?:hard|merge|keep)\b/.test(rest);
+  if (sub === "restore") return !(/--staged\b/.test(rest) && !/--worktree\b/.test(rest));
+  return ["checkout", "switch", "pull", "clean"].includes(sub);
+}
+
 const functionsBereich = (name) => (name === "*" ? "functions" : `functions-${name}`);
 const familie = (b) => (b === "functions" || b.startsWith("functions-") ? "functions" : b);
 
 /** Areas a tool call needs, and whether it rewrites other sessions' files. */
-export function klassifizieren(event) {
+export function klassifizieren(event, wurzel = root) {
   if (event.tool_name === "mcp__supabase__deploy_edge_function") {
     const name = String(event.tool_input?.name || "");
     return { text: `deploy_edge_function ${name}`, bereiche: [functionsBereich(/^[\w-]+$/.test(name) ? name : "*")], baum: false, functions: [] };
   }
   const text = String(event.tool_input?.command || "");
   const rein = bereinigen(text);
-  const bereiche = Object.keys(BEREICHE).filter((b) => BEREICHE[b].some((re) => re.test(rein)));
+  const bereiche = Object.keys(BEREICHE).filter((b) => BEREICHE[b].some((re) => re.test(rein) || (b === "release" && re.test(text))));
+  const gits = gitBefehle(rein, event.cwd || wurzel, wurzel);
+  if (gits.some((g) => INDEX.has(g.sub))) bereiche.unshift("git");
   const functions = functionsNamen(rein);
   for (const n of functions) bereiche.push(functionsBereich(n));
-  return { text, bereiche: [...new Set(bereiche)], baum: BAUM.some((re) => re.test(rein)), functions };
+  return { text, bereiche: [...new Set(bereiche)], baum: gits.some(schreibtBaum), functions };
 }
 
 export function gueltigerBereich(b) {
@@ -258,7 +352,18 @@ function andereAktive(id) {
 
 function sperreLesen(b) {
   const s = lesen(sperrDatei(b));
-  if (!s) return null;
+  if (!s) {
+    // An unreadable lock file is being written right now (or a crash left it half-written): it counts as
+    // held for a few seconds, then it goes. Treating it as free would let two sessions in at once.
+    try {
+      const alter = Date.now() - statSync(join(dir, sperrDatei(b))).mtimeMs;
+      if (alter < 10 * 1000) return { bereich: b, sitzung: "?", grund: "wird gerade gesetzt", seit: Date.now() - alter, bis: Date.now() + 10 * 1000 };
+      loeschen(sperrDatei(b));
+    } catch {
+      // no file
+    }
+    return null;
+  }
   if (s.bis < Date.now()) {
     loeschen(sperrDatei(b));
     return null;
@@ -296,13 +401,26 @@ function nehmen(b, id, grund, werkzeug, explizit) {
       schreiben(sperrDatei(b), vorhanden);
       return null;
     }
+    let fd;
     try {
-      closeSync(openSync(join(dir, sperrDatei(b)), "wx"));
-      schreiben(sperrDatei(b), sperre);
-      return null;
+      fd = openSync(join(dir, sperrDatei(b)), "wx");
     } catch {
-      // another session created it in between — read again
+      continue; // another session created it in between — read again
     }
+    // the content goes into the handle that created the file: no moment in which it exists empty
+    try {
+      writeSync(fd, JSON.stringify(sperre));
+    } finally {
+      closeSync(fd);
+    }
+    // "functions" and "functions-<name>" are different files: two sessions may have passed the check above
+    // at the same time; whoever sees the other now steps back
+    const spaet = fremdeImWeg(b, id);
+    if (spaet) {
+      loeschen(sperrDatei(b));
+      return spaet;
+    }
+    return null;
   }
   return sperreLesen(b);
 }
@@ -447,11 +565,15 @@ function post(event) {
   const id = event.session_id;
   freigeben(id, (s) => !s.explizit && (!event.tool_use_id || !s.werkzeug || s.werkzeug === event.tool_use_id));
   const { bereiche, functions } = klassifizieren(event);
-  // an explicit lock counts its 15 idle minutes from the end of the last command in its area
-  for (const b of bereiche) {
+  // An explicit lock counts its 15 idle minutes from the end of the last command in its area. Set, not
+  // max: while the command ran, pre held it for up to 30 minutes. A deploy of one function also renews
+  // an explicit "functions" (all).
+  const ziele = new Set(bereiche);
+  if (bereiche.some((b) => familie(b) === "functions")) ziele.add("functions");
+  for (const b of ziele) {
     const s = sperreLesen(b);
     if (s && s.sitzung === id && s.explizit) {
-      s.bis = Math.max(s.bis, Date.now() + TTL_EXPLIZIT);
+      s.bis = Date.now() + TTL_EXPLIZIT;
       schreiben(sperrDatei(b), s);
     }
   }
@@ -554,9 +676,16 @@ function ende(event) {
 
 // ---------- CLI ----------
 
+/**
+ * The lock CLI, only as a command of its own (`node …sperren.mjs nehmen <bereich> "<grund>"`), never inside
+ * a grep pattern or a commit message. Found in data-free text; the reason is read from the raw text.
+ */
 export function cliAufruf(text) {
-  const m = String(text || "").match(/sperren\.mjs["']?\s+(nehmen|freigeben)\b\s*([\w-]*)\s*(?:["']([^"']*)["'])?/);
-  return m ? { aktion: m[1], bereich: m[2], grund: m[3] || "" } : null;
+  const roh = String(text || "");
+  const m = ohneDaten(roh).match(/(?:^|[;&|(){}\n])\s*(?:&\s*)?node(?:\.exe)?\s+\S*sperren\.mjs\s+(nehmen|freigeben)\b[ \t]*([\w-]*)/);
+  if (!m) return null;
+  const grund = roh.match(/sperren\.mjs["']?\s+(?:nehmen|freigeben)\s+[\w-]*\s*["']([^"'\n]*)["']/);
+  return { aktion: m[1], bereich: m[2], grund: grund ? grund[1] : "" };
 }
 
 function cli(args) {
@@ -606,8 +735,11 @@ function cli(args) {
 
 const direkt = (() => {
   try {
-    const a = resolve(process.argv[1] || "");
-    return process.platform === "win32" ? a.toLowerCase() === SELBST.toLowerCase() : a === SELBST;
+    // Node resolves the main module through links, argv[1] does not: compare the real paths, or the hooks
+    // would do nothing at all when the plugin dir is a junction or symlink.
+    const a = realpathSync(resolve(process.argv[1] || ""));
+    const b = realpathSync(SELBST);
+    return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
   } catch {
     return false;
   }
