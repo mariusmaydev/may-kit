@@ -8,6 +8,8 @@
  *
  *   git         commands that write the index (add, commit, merge, rebase …) — seconds.
  *               push, fetch and merge scripts that work in their own worktree are free.
+ *               Never held beyond one command: "nehmen git" is refused, and the hook itself
+ *               waits a moment for a foreign git command instead of sending the session away.
  *   datenbank   writes to the shared remote dev database (db push, migration repair).
  *   dbtest      the local database stack (start/stop, db reset/diff, npm run db:test).
  *               Read-only and file-only commands (migration list/new, gen types) are free.
@@ -20,7 +22,10 @@
  *               session is active.
  *
  * An explicit lock ("nehmen") lapses 15 minutes after the last command in its area; every
- * command there renews it. An automatic lock lives for one command.
+ * command there renews it. An automatic lock lives for one command. The areas git and release
+ * only know automatic locks (2026-11-17: a git lock taken for one commit stayed for 25 minutes and
+ * was set to last 37, renewed by every later "git mv" of the holder, while four sessions waited
+ * to commit).
  *
  * SWITCH: <repo>/.claude/sperren — first word "an" or "aus". "aus" (or a missing file) turns every
  * handler into a no-op, so the plugin is inert in repos that never opted in. A line
@@ -28,7 +33,8 @@
  * machine) can only switch off more: first word "aus", or its own "ohne:" line.
  *
  * MODES (argv[2])
- *   pre     PreToolUse  Bash|PowerShell|mcp__supabase__deploy_edge_function — takes the locks or blocks (exit 2)
+ *   pre [s] PreToolUse  Bash|PowerShell|mcp__supabase__deploy_edge_function — takes the locks or blocks (exit 2);
+ *           s = seconds it may wait for a foreign git command, must stay below the hook's timeout
  *   post    PostToolUse/PostToolUseFailure, same matcher — releases the automatic locks of that call,
  *           renews the explicit ones, warns when a deploy bundled foreign uncommitted code
  *   datei   PostToolUse Edit|Write|NotebookEdit — records the edited file, warns about foreign changes in it
@@ -54,6 +60,14 @@ const TTL_AUTO = 30 * MIN; // a single command; long runs (db:test --frisch, ver
 const TTL_EXPLIZIT = 15 * MIN; // idle time: renewed by every command of the same area
 const AKTIV = 30 * MIN; // a session without activity for longer counts as idle
 const AUFRAEUMEN = 24 * 60 * MIN;
+// Areas whose lock never outlives one command: no "nehmen", an explicit lock left in the state is void.
+export const NUR_AUTOMATISCH = new Set(["git", "release"]);
+// Areas whose commands take seconds: the pre hook waits for a foreign one instead of blocking at once.
+const KURZ = new Set(["git"]);
+// Without the argument (a session started before 2026-11-17, a repo's fallback hook) the hook's
+// timeout is 10 s; a hook that runs into its timeout would let the command through unlocked.
+const WARTEN_STANDARD_S = 6;
+const TAKT = 400;
 
 // ---------- classification (pure, exported for the tests) ----------
 
@@ -64,7 +78,11 @@ const GIT_OPT = String.raw`(?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))*`;
 const git = (befehle, rest = "") => new RegExp(`${VOR}git(?:\\.exe)?${GIT_OPT}\\s+(?:${befehle})(?![\\w-])${rest}`, "i");
 
 export const BEREICHE = {
-  git: [git("add|commit|merge|rebase|cherry-pick|revert|am|apply|mv|rm|stash|reset|restore|checkout|switch|pull")],
+  git: [
+    git("add|commit|merge|rebase|cherry-pick|revert|am|apply|mv|rm|stash|reset|restore|checkout|switch|pull"),
+    // commits a worktree branch into the shared tree, commit by commit: one command, one lock
+    /\bworktree\.sh\s+einspielen\b/,
+  ],
   datenbank: [/\bsupabase\s+(?:db\s+push|migration\s+repair)\b/, /\bnpm\s+run\s+db:push\b/],
   dbtest: [
     /\bsupabase\s+(?:start|stop|test\s+db|db\s+(?:reset|diff|pull|start)|migration\s+(?:up|down|squash))\b/,
@@ -259,7 +277,8 @@ function andereAktive(id) {
 function sperreLesen(b) {
   const s = lesen(sperrDatei(b));
   if (!s) return null;
-  if (s.bis < Date.now()) {
+  // an explicit lock in an automatic-only area dates from before 2026-11-17 and no longer counts
+  if (s.bis < Date.now() || (s.explizit && NUR_AUTOMATISCH.has(s.bereich))) {
     loeschen(sperrDatei(b));
     return null;
   }
@@ -293,6 +312,10 @@ function nehmen(b, id, grund, werkzeug, explizit) {
       // own lock: renew, never downgrade an explicit lock to an automatic one
       vorhanden.bis = Math.max(vorhanden.bis, sperre.bis);
       if (explizit) Object.assign(vorhanden, { explizit: true, grund });
+      // An automatic lock whose call never reached its post hook (denied by another hook, by the user)
+      // would outlive every later command of the session until the end of the turn: it now belongs
+      // to the newest call, whose post hook releases it.
+      else if (!vorhanden.explizit) Object.assign(vorhanden, { werkzeug, grund });
       schreiben(sperrDatei(b), vorhanden);
       return null;
     }
@@ -387,11 +410,27 @@ function functionDateien(name) {
 
 // ---------- handlers ----------
 
-function blockieren(b, fremd, text) {
+const schlafen = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function nichtAusdruecklich(b, text) {
+  process.stderr.write(
+    `\nmay-kit-sperren — der Bereich „${b}“ lässt sich nicht ausdrücklich nehmen; die Sperre gilt dort nur für den einen Befehl und kommt von selbst.\n` +
+      `Dein Befehl lief NICHT: ${text.slice(0, 160)}\n\n` +
+      (b === "git"
+        ? "Stattdessen: ohne „nehmen“ arbeiten. Was zusammengehört, steht in EINER Befehlszeile oder in einem Skript, " +
+          "die Sperre hält dann genau so lange: `git add <pfade> && git commit --only <pfade> -m …`. " +
+          "Hält gerade eine andere Session „git“, wartet der Hook selbst einen Moment.\n"
+        : "Stattdessen: den Befehl ohne „nehmen“ im Vordergrund ausführen; was er voraussetzt, prüft er selbst.\n"),
+  );
+  process.exit(2);
+}
+
+function blockieren(b, fremd, text, gewartet = 0) {
   process.stderr.write(
     `\nGESPERRT von may-kit-sperren — eine parallele Session arbeitet im Bereich „${b}“.\n` +
       `Sperre hält ${beschreibung(fremd.sitzung)} (Bereich „${fremd.bereich}“) seit ${vor(fremd.seit)}` +
       `${fremd.grund ? ` (${fremd.grund.slice(0, 100)})` : ""}; läuft spätestens in ${Math.ceil((fremd.bis - Date.now()) / MIN)} min ab.\n` +
+      (gewartet ? `Der Hook hat bereits ${Math.round(gewartet / 1000)} s gewartet.\n` : "") +
       `Dein Befehl lief NICHT: ${text.slice(0, 160)}\n\n` +
       "Nicht umgehen, nicht umformulieren, keine Sperrdatei löschen. Stattdessen:\n" +
       `- \`node "${SELBST}" warten ${fremd.bereich}\` mit run_in_background starten (endet, sobald frei, höchstens 15 min),\n` +
@@ -420,6 +459,7 @@ function pre(event, cfg) {
   const { text, bereiche, baum } = klassifizieren(event);
 
   const cli = cliAufruf(text);
+  if (cli?.aktion === "nehmen" && NUR_AUTOMATISCH.has(cli.bereich) && !aus(cfg, cli.bereich)) nichtAusdruecklich(cli.bereich, text);
   if (cli?.aktion === "nehmen" && gueltigerBereich(cli.bereich) && !aus(cfg, cli.bereich)) {
     const fremd = nehmen(cli.bereich, id, cli.grund || "ausdrücklich genommen", null, true);
     if (fremd) blockieren(cli.bereich, fremd, text);
@@ -432,26 +472,43 @@ function pre(event, cfg) {
   }
 
   const genommen = [];
+  const beginn = Date.now();
+  const frist = beginn + wartezeit();
+  const grund = text.replace(/\s+/g, " ").slice(0, 120);
   for (const b of bereiche.filter((x) => !aus(cfg, x))) {
-    const fremd = nehmen(b, id, text.replace(/\s+/g, " ").slice(0, 120), event.tool_use_id || null, false);
+    let fremd = nehmen(b, id, grund, event.tool_use_id || null, false);
+    // a foreign command of seconds: wait for it here, so the session never has to come back
+    let gewartet = false;
+    while (fremd && KURZ.has(b) && !fremd.explizit && Date.now() + TAKT <= frist) {
+      gewartet = true;
+      schlafen(TAKT);
+      fremd = nehmen(b, id, grund, event.tool_use_id || null, false);
+    }
     if (fremd) {
       // all or nothing: give back what this call already took
       freigeben(id, (s) => !s.explizit && genommen.includes(s.bereich));
-      blockieren(b, fremd, text);
+      blockieren(b, fremd, text, gewartet ? Date.now() - beginn : 0);
     }
     genommen.push(b);
   }
+}
+
+/** How long the pre hook may wait for a foreign command, from its own argument ("pre 45"). */
+function wartezeit() {
+  const s = Number(process.argv[3]);
+  return (s > 0 ? s : WARTEN_STANDARD_S) * 1000;
 }
 
 function post(event) {
   const id = event.session_id;
   freigeben(id, (s) => !s.explizit && (!event.tool_use_id || !s.werkzeug || s.werkzeug === event.tool_use_id));
   const { bereiche, functions } = klassifizieren(event);
-  // an explicit lock counts its 15 idle minutes from the end of the last command in its area
+  // An explicit lock counts its 15 idle minutes from the end of the last command in its area. Set, not
+  // raised: the pre hook stretched "bis" to the 30 minutes one command may run, and that must not stay.
   for (const b of bereiche) {
     const s = sperreLesen(b);
     if (s && s.sitzung === id && s.explizit) {
-      s.bis = Math.max(s.bis, Date.now() + TTL_EXPLIZIT);
+      s.bis = Date.now() + TTL_EXPLIZIT;
       schreiben(sperrDatei(b), s);
     }
   }
@@ -591,6 +648,10 @@ function cli(args) {
   if (aktion === "nehmen" || aktion === "freigeben") {
     if (aktion === "nehmen" && !gueltigerBereich(bereich)) {
       console.log(`Unbekannter Bereich „${bereich}“. Gültig: ${Object.keys(BEREICHE).join(", ")}, functions, functions-<name>.`);
+      process.exit(1);
+    }
+    if (aktion === "nehmen" && NUR_AUTOMATISCH.has(bereich)) {
+      console.log(`Bereich „${bereich}“ lässt sich nicht ausdrücklich nehmen: Die Sperre gilt dort nur für den einen Befehl und kommt von selbst.`);
       process.exit(1);
     }
     // the actual work happened in the pre hook; report the result

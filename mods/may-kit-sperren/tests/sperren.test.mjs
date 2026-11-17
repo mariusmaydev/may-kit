@@ -4,6 +4,11 @@
 // sessions collide.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich } from "../hooks/sperren.mjs";
 
 const bash = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } });
@@ -81,4 +86,103 @@ test("the lock CLI is never locked by its own arguments", () => {
   assert.equal(gueltigerBereich("functions-send-expose"), true);
   assert.equal(gueltigerBereich("dbtest"), true);
   assert.equal(gueltigerBereich("irgendwas"), false);
+});
+
+test("a script that writes the index in many steps is one git command", () => {
+  assert.deepEqual(bash("scripts/claude/worktree.sh einspielen cq-12 --skip-dirty").bereiche, ["git"]);
+  assert.deepEqual(bash('bash "scripts/claude/worktree.sh" einspielen cq-12').bereiche, ["git"]);
+  assert.deepEqual(bash("scripts/claude/worktree.sh pruefen cq-12").bereiche, []);
+});
+
+// ---------- the hook itself, run as a process against a throw-away state directory ----------
+// 2026-11-17: a git lock taken for one commit ("nehmen git") stayed for 25 minutes, because every
+// later git command of the holder renewed it, and by 30 instead of 15 minutes.
+
+const SKRIPT = fileURLToPath(new URL("../hooks/sperren.mjs", import.meta.url));
+const MIN = 60 * 1000;
+
+function repo() {
+  const d = mkdtempSync(join(tmpdir(), "may-kit-sperren-"));
+  mkdirSync(join(d, ".claude"));
+  writeFileSync(join(d, ".claude", "sperren"), "an\n");
+  return d;
+}
+const umgebung = (d) => ({ ...process.env, CLAUDE_PROJECT_DIR: d });
+const ereignis = (sitzung, command, nr = "t1") => JSON.stringify({ session_id: sitzung, tool_name: "Bash", tool_use_id: nr, tool_input: { command } });
+const hook = (d, modus, sitzung, command, ...args) => spawnSync(process.execPath, [SKRIPT, modus, ...args], { input: ereignis(sitzung, command), encoding: "utf8", env: umgebung(d) });
+const sperre = (d, bereich) => {
+  const datei = join(d, ".claude", "state", "sperren", `bereich-${bereich}.json`);
+  return existsSync(datei) ? JSON.parse(readFileSync(datei, "utf8")) : null;
+};
+
+test("git is never taken explicitly; the automatic lock lives for one command", () => {
+  const d = repo();
+  const r = hook(d, "pre", "aaaa", 'node .claude/hooks/sperren.mjs nehmen git "Commit 5a"');
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /nicht ausdrücklich nehmen/);
+  assert.equal(sperre(d, "git"), null);
+  assert.equal(hook(d, "pre", "aaaa", 'node .claude/hooks/sperren.mjs nehmen release "Release"').status, 2);
+
+  assert.equal(hook(d, "pre", "aaaa", "git add a.ts && git commit --only a.ts -m x").status, 0);
+  assert.equal(sperre(d, "git").sitzung, "aaaa");
+  hook(d, "post", "aaaa", "git add a.ts && git commit --only a.ts -m x");
+  assert.equal(sperre(d, "git"), null);
+});
+
+test("a lock left by a call that was denied after the pre hook goes with the session's next command", () => {
+  const d = repo();
+  const lauf = (modus, nr) => spawnSync(process.execPath, [SKRIPT, modus], { input: ereignis("aaaa", "git commit --only a.ts -m x", nr), encoding: "utf8", env: umgebung(d) });
+  assert.equal(lauf("pre", "t1").status, 0); // another hook denies the call: no post for t1
+  assert.equal(sperre(d, "git").werkzeug, "t1");
+  assert.equal(lauf("pre", "t2").status, 0);
+  lauf("post", "t2");
+  assert.equal(sperre(d, "git"), null);
+});
+
+test("an explicit git lock left over from before no longer blocks anyone", () => {
+  const d = repo();
+  const zustand = join(d, ".claude", "state", "sperren");
+  mkdirSync(zustand, { recursive: true });
+  const jetzt = Date.now();
+  writeFileSync(join(zustand, "bereich-git.json"), JSON.stringify({ bereich: "git", sitzung: "aaaa", grund: "Commit 5a", werkzeug: null, explizit: true, seit: jetzt, bis: jetzt + 30 * MIN }));
+  assert.equal(hook(d, "pre", "bbbb", "git commit --only b.ts -m x", "1").status, 0);
+  assert.equal(sperre(d, "git").sitzung, "bbbb");
+});
+
+test("an explicit lock lapses 15 minutes after the holder's last command, not 30", () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "aaaa", 'node .claude/hooks/sperren.mjs nehmen datenbank "Migration x"').status, 0);
+  assert.equal(sperre(d, "datenbank").explizit, true);
+  hook(d, "pre", "aaaa", "npx supabase db push");
+  hook(d, "post", "aaaa", "npx supabase db push");
+  const rest = sperre(d, "datenbank").bis - Date.now();
+  assert.ok(rest > 14 * MIN && rest <= 15 * MIN, `Restlaufzeit ${Math.round(rest / 1000)} s`);
+  // still explicit: the other session is blocked at once, the hook does not wait for it
+  const start = Date.now();
+  assert.equal(hook(d, "pre", "bbbb", "npx supabase db push", "5").status, 2);
+  assert.ok(Date.now() - start < 3000);
+});
+
+test("a foreign git command is waited for inside the hook, up to the given seconds", async () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "aaaa", "git commit --only a.ts -m x").status, 0);
+
+  // released while the other session waits: its command goes through
+  const wartend = spawn(process.execPath, [SKRIPT, "pre", "8"], { env: umgebung(d) });
+  let fehler = "";
+  wartend.stderr.on("data", (t) => (fehler += t));
+  wartend.stdin.end(ereignis("bbbb", "git commit --only b.ts -m y", "t2"));
+  await new Promise((r) => setTimeout(r, 900));
+  hook(d, "post", "aaaa", "git commit --only a.ts -m x");
+  const code = await new Promise((r) => wartend.on("close", r));
+  assert.equal(code, 0, fehler);
+  assert.equal(sperre(d, "git").sitzung, "bbbb");
+
+  // never released: blocked after the waiting time, and the lock stays with its holder
+  const start = Date.now();
+  const r = hook(d, "pre", "cccc", "git add c.ts", "1");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /Der Hook hat bereits \d+ s gewartet/);
+  assert.ok(Date.now() - start >= 500);
+  assert.equal(sperre(d, "git").sitzung, "bbbb");
 });
