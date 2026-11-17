@@ -418,3 +418,49 @@ test('the prompt line follows /effort and the live model, skips notifications an
   await senden('the diff', { command: { name: 'code-review', args: 'the diff' } })
   expect(zeile()?.startsWith('may-kit: running Sonnet high.')).toBe(true)
 })
+
+// 2026-11-17, auto mode: the wiring from the button through the store to the turn's end. The store is
+// held in memory beneath the plugin, so the test never switches the machine's real auto mode.
+test('auto mode: off, an answer only highlights; switched on by its button, the review starts by itself', async ($, on) => {
+  const gesendet: string[] = []
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => {
+    gesendet.push(e.text)
+    return { text: e.text }
+  })
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('agent.list', () => ({ value: [] }) as never)
+  const speicher = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
+  on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: undefined }) as never)
+  const antwort = ['Stage done.', '```', 'REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Model / Effort: Opus / high', '- Commits: 3f2a1b9', '```'].join('\n')
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ende = { answer: antwort, reason: 'answer', durationMs: 1, isAborted: false } as const
+  await $.turn.complete({ ...ende, turnId: 't1' })
+  await new Promise(r => setTimeout(r, 30))
+  expect(gesendet).toEqual([])
+
+  const aus = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await aus.find({ key: 'auto' }))?.props.variant).toBe('secondary')
+  expect((await aus.find({ key: 'review' }))?.props.variant).toBe('primary')
+  await aus.press({ key: 'auto' })
+  await aus.unmount()
+  expect(speicher.get('auto')).toEqual({ an: true })
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'auto' }))?.props.variant).toBe('primary')
+  await an.unmount()
+  // the press itself carries nothing out
+  expect(gesendet).toEqual([])
+
+  // an interrupted turn is no answer
+  await $.turn.complete({ ...ende, reason: 'aborted', isAborted: true, turnId: 't2' })
+  await new Promise(r => setTimeout(r, 30))
+  expect(gesendet).toEqual([])
+
+  await $.turn.complete({ ...ende, turnId: 't3' })
+  await new Promise(r => setTimeout(r, 30))
+  expect(gesendet).toEqual([ORDER])
+})

@@ -37,6 +37,10 @@ const releaseLaeuft = atom({ plugin: 'may-kit-panel', key: 'releaseLaeuft' } as 
 const hilfe = atom({ plugin: 'may-kit-panel', key: 'hilfe' } as const, false)
 // The language of the panel's texts and orders, read from the `language` setting.
 const sprache = atom({ plugin: 'may-kit-panel', key: 'sprache' } as const, 'en')
+// Auto mode (2026-11-17): after each turn the panel presses its own buttons. The switch lives in the
+// store under AUTO_KEY, so it holds for every chat on this machine; this atom is its copy for the row.
+const auto = atom({ plugin: 'may-kit-panel', key: 'auto' } as const, false)
+const AUTO_KEY = 'auto'
 
 type Dollar = CoreEngineInterface
 
@@ -123,6 +127,26 @@ const DE = {
     pull: (g: string) => `git pull fehlgeschlagen (${g})`,
   },
   hilfeUpdate: 'Updates: Das Panel prüft einmal am Tag auf GitHub und installiert neue Versionen selbst. Neue Chats nutzen sie.',
+  auto: 'Auto',
+  autoAn: 'Automodus an (alle Chats auf diesem Rechner)',
+  autoAus: 'Automodus aus',
+  autoNichtGeschrieben: (g: string) => `Automodus nicht umgestellt: ${g}`,
+  autoSchritt: {
+    modell: (name: string) => `Auto: wechsle auf ${name}`,
+    review: 'Auto: starte das Review',
+    compact: 'Auto: komprimiere',
+    eskalation: 'Auto: Eskalation geht ans stärkere Modell',
+  },
+  autoPause: {
+    frage: 'Auto wartet: Die Antwort stellt dir eine Frage',
+    gleich: 'Auto pausiert: Derselbe Modellwechsel wurde zweimal hintereinander empfohlen',
+    grenze: (n: number) => `Auto pausiert nach ${n} Schritten ohne dich. Dein nächster Prompt setzt fort.`,
+  },
+  eskalation: (modell: string) => `Eskalation übernehmen: Problem prüfen und neu entscheiden (jetzt ${modell}).`,
+  tippAutoAn:
+    'Automodus an, für alle Chats auf diesem Rechner: Modellwechsel (runter und wieder hoch), Review und Komprimieren laufen nach jeder Antwort von selbst. Bei einer Frage an dich wartet er. Klick schaltet aus.',
+  tippAutoAus:
+    'Automodus aus. Klick schaltet ein: Dann laufen Modellwechsel (runter und wieder hoch), Review und Komprimieren nach jeder Antwort von selbst, in allen Chats auf diesem Rechner.',
 }
 
 const EN: typeof DE = {
@@ -196,6 +220,26 @@ const EN: typeof DE = {
     pull: (g: string) => `git pull failed (${g})`,
   },
   hilfeUpdate: 'Updates: once a day the panel checks GitHub and installs new versions by itself. New chats use them.',
+  auto: 'Auto',
+  autoAn: 'Auto mode on (every chat on this machine)',
+  autoAus: 'Auto mode off',
+  autoNichtGeschrieben: (g: string) => `Auto mode not switched: ${g}`,
+  autoSchritt: {
+    modell: (name: string) => `Auto: switching to ${name}`,
+    review: 'Auto: starting the review',
+    compact: 'Auto: compacting',
+    eskalation: 'Auto: the escalation goes to the stronger model',
+  },
+  autoPause: {
+    frage: 'Auto waits: the answer asks you a question',
+    gleich: 'Auto paused: the same model switch was recommended twice in a row',
+    grenze: (n: number) => `Auto paused after ${n} steps without you. Your next prompt resumes it.`,
+  },
+  eskalation: (modell: string) => `Take over the escalation: check the problem and decide anew (now ${modell}).`,
+  tippAutoAn:
+    'Auto mode on, for every chat on this machine: model switches (down and back up), review and compaction run by themselves after each answer. It waits when the answer asks you a question. Click switches it off.',
+  tippAutoAus:
+    'Auto mode off. Click switches it on: model switches (down and back up), review and compaction then run by themselves after each answer, in every chat on this machine.',
 }
 
 const TEXTE: Record<Sprache, typeof DE> = { de: DE, en: EN }
@@ -362,6 +406,88 @@ export function nachAntwort(alt: Hinweis | null, antwort: string, agentenLaufen 
   return alt
 }
 
+// ---------- Auto mode (2026-11-17) ----------
+// The rules for Claude stay as they are (CLAUDE.md §3, §3a, §5): the answer still ends with its hint.
+// With auto mode on, the panel acts on the hint itself instead of highlighting a button. What the
+// person decides stays with the person: plan approval, a question in the answer, the release.
+
+/**
+ * Whether an answer hands something to the person: an "**Open:**" point, or a last line of prose that
+ * is a question. Code blocks (the /compact command, the review block) and the hint lines are no prose.
+ */
+export function offeneFrage(antwort: string): boolean {
+  if (/\*\*(?:Open|Offen):\*\*/.test(antwort)) return true
+  const zeilen = antwort
+    .replace(/```[\s\S]*?```/g, '')
+    .split(/\r?\n/)
+    .map(z => z.trim())
+    .filter(z => z !== '' && !/^\*\*(?:Compact now|Jetzt komprimieren|Next|Weiter|Model|Modell):\*\*/.test(z) && !/^Plan:/.test(z))
+  return /\?[\s"'“”’)\]*_`]*$/.test(zeilen[zeilen.length - 1] ?? '')
+}
+
+/** Whether an answer is the executing model's escalation (CLAUDE.md §4). */
+export const eskaliert = (antwort: string) => /OPUS ESCALATION RECOMMENDED|OPUS-ESKALATION EMPFOHLEN/.test(antwort)
+
+export type AutoSchritt =
+  | { art: 'modell'; wahl: Modellwahl }
+  | { art: 'zurueck'; auf: Vorher }
+  | { art: 'eskalation'; auf: Vorher }
+  | { art: 'review'; stand: Hinweis; befehl: string }
+  | { art: 'compact'; befehl: string; weiter: boolean }
+
+/**
+ * What a turn's end looks like to auto mode: the answer, the row's state before and after it, the
+ * switch it recommends, the model from before the first switch, and whether a subagent still works.
+ */
+export type AutoLage = {
+  antwort: string
+  alt: Hinweis | null
+  neu: Hinweis | null
+  wahl: Modellwahl | null
+  vorher: Vorher | null
+  agentenLaufen: boolean
+}
+
+/**
+ * The steps auto mode takes after an answer, in order; `wartet` when a step was held back because the
+ * answer asks the person something. Only hints of this very answer count: the row keeps a hint for
+ * turns, and acting on a kept one would repeat a step with every answer that follows.
+ *
+ * Down: a "**Next:**" hint is carried out (compact, model, effort, order). Up: a turn that ends on the
+ * switched model without a new hint goes back to the model from before, ahead of review and compaction
+ * (§3a: the stronger model writes the summary). A question stops the switch and the compaction, not
+ * the review and not the way back up.
+ */
+export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: boolean } {
+  const frage = offeneFrage(l.antwort)
+  if (l.wahl && modellAus(l.antwort)) return frage ? { schritte: [], wartet: true } : { schritte: [{ art: 'modell', wahl: l.wahl }], wartet: false }
+
+  const schritte: AutoSchritt[] = []
+  if (eskaliert(l.antwort)) {
+    // on the stronger model already there is nobody to hand it to: the person decides
+    if (l.vorher) schritte.push({ art: 'zurueck', auf: l.vorher }, { art: 'eskalation', auf: l.vorher })
+    return { schritte, wartet: false }
+  }
+  if (l.vorher) schritte.push({ art: 'zurueck', auf: l.vorher })
+
+  if (l.neu?.phase === 'review' && l.neu.reviewBefehl && l.alt?.phase !== 'review-laeuft' && reviewAus(l.antwort) !== null) {
+    schritte.push({ art: 'review', stand: l.neu, befehl: l.neu.reviewBefehl })
+    return { schritte, wartet: false }
+  }
+
+  // the answer's own compact hint, or the one that stood beside the review whose result just came in
+  const befehl = compactAus(l.antwort) ?? (l.alt?.phase === 'review-laeuft' ? l.neu?.compactBefehl ?? null : null)
+  if (l.neu?.phase === 'compact' && befehl !== null && !l.agentenLaufen) {
+    if (frage) return { schritte, wartet: true }
+    schritte.push({ art: 'compact', befehl, weiter: true })
+  }
+  return { schritte, wartet: false }
+}
+
+/** Whether a submitted prompt is the person's own: typed, sent from a phone or by the host, not a plugin's or a notification. */
+export const vonPerson = (e: { isMeta?: boolean; origin?: { kind: string } }) =>
+  !e.isMeta && (e.origin === undefined || ['composer', 'bridge', 'sdk', 'unclassified'].includes(e.origin.kind))
+
 /** Reads the panel language, the repo's mode and its release script into the atoms; at session start and after each turn. */
 async function umgebungLesen($: Dollar) {
   // A read by key answers the key's value; a host that answers the whole settings object (the test
@@ -385,6 +511,8 @@ async function umgebungLesen($: Dollar) {
   if ((await read($, sprache)) !== sp) await update($, sprache, () => sp).catch(() => undefined)
   if ((await read($, modus)) !== m) await update($, modus, () => m).catch(() => undefined)
   if ((await read($, hatRelease)) !== r) await update($, hatRelease, () => r).catch(() => undefined)
+  const au = await $.store.get(AUTO_KEY).then(w => (w as { an?: unknown } | undefined)?.an === true, () => false)
+  if ((await read($, auto)) !== au) await update($, auto, () => au).catch(() => undefined)
 }
 
 // Live and lightning: the order goes out as the person's own prompt, like the review's. The
@@ -499,6 +627,15 @@ export async function komprimieren($: Dollar, befehl: string | null, s?: Sperre,
 
 /** Compacts; true when the compaction ran (a skip or a failure is toasted). */
 async function verdichten($: Dollar, befehl: string | null, spr: Sprache): Promise<boolean> {
+  schrittBeginn()
+  try {
+    return await verdichtenLauf($, befehl, spr)
+  } finally {
+    schrittEnde()
+  }
+}
+
+async function verdichtenLauf($: Dollar, befehl: string | null, spr: Sprache): Promise<boolean> {
   const t = TEXTE[spr]
   try {
     const r = await $.session.compact({ instructions: compactAnweisung(befehl) })
@@ -529,6 +666,7 @@ async function verdichten($: Dollar, befehl: string | null, spr: Sprache): Promi
 // rest: carrying out the task on the wrong model is what the button exists to prevent.
 export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, aktuell?: Vorher | null, spr: Sprache = 'en') {
   const t = TEXTE[spr]
+  schrittBeginn()
   try {
     const vorWechsel = aktuell === undefined ? await aktuellLesen($) : aktuell
     await vorherMerken($, vorWechsel)
@@ -546,6 +684,7 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
   } catch (err) {
     $.ui.toast(t.nichtGewechselt(err instanceof Error ? err.message : String(err)))
   } finally {
+    schrittEnde()
     if (s) freigeben(s)
   }
 }
@@ -643,6 +782,85 @@ export async function modellZuruecksetzen($: Dollar, v: Vorher, s?: Sperre, spr:
     $.ui.toast(t.nichtZurueckgestellt(err instanceof Error ? err.message : String(err)))
   } finally {
     if (s) freigeben(s)
+  }
+}
+
+// A step that runs past a turn's end of its own: in VS Code a compaction runs as a /compact turn, and
+// a switch compacts before its order goes out. While one runs, that turn's end is no answer for auto
+// mode to act on (it would take the model back up in the middle of the switch down). Module variables:
+// a reload starts them over; a step that never comes back stops counting after SCHRITT_MS.
+const SCHRITT_MS = 10 * 60_000
+let schritteOffen = 0
+let schrittSeit = 0
+const schrittBeginn = () => {
+  schritteOffen++
+  schrittSeit = Date.now()
+}
+const schrittEnde = () => {
+  schritteOffen = Math.max(0, schritteOffen - 1)
+}
+const schrittLaeuft = () => schritteOffen > 0 && Date.now() - schrittSeit < SCHRITT_MS
+
+// Bounds for auto mode, counted from the person's last own prompt: a model that answers every order
+// with the same switch hint, or that keeps recommending, must not run on for good.
+export const AUTO_MAX = 30
+let autoFolge = 0
+let autoLetzteWahl: string | null = null
+let autoLetzterReview: string | null = null
+/** The person's own prompt starts auto mode's count over. */
+export function autoNeu() {
+  autoFolge = 0
+  autoLetzteWahl = null
+  autoLetzterReview = null
+}
+
+/** Carries out auto mode's steps in order; each is the same action its button runs. */
+export async function autoAusfuehren($: Dollar, plan: { schritte: AutoSchritt[]; wartet: boolean }, spr: Sprache = 'en') {
+  const t = TEXTE[spr]
+  if (plan.wartet) $.ui.toast(t.autoPause.frage)
+  if (plan.schritte.length === 0) return
+  schrittBeginn()
+  try {
+    for (const s of plan.schritte) {
+      // the way back up sends no order and starts no turn: it is not counted
+      if (s.art === 'zurueck') {
+        await modellZuruecksetzen($, s.auf, undefined, spr)
+        continue
+      }
+      if (autoFolge >= AUTO_MAX) return $.ui.toast(t.autoPause.grenze(AUTO_MAX))
+      if (s.art === 'modell') {
+        const marke = JSON.stringify(s.wahl)
+        if (marke === autoLetzteWahl) return $.ui.toast(t.autoPause.gleich)
+        autoLetzteWahl = marke
+        autoFolge++
+        $.ui.toast(t.autoSchritt.modell(`${modellName(s.wahl.modell)} ${s.wahl.effort}`))
+        await modellWechseln($, s.wahl, undefined, undefined, spr)
+        continue
+      }
+      // anything else lies between two switches: the same hint after it is a new stage's, not a loop
+      autoLetzteWahl = null
+      if (s.art === 'review') {
+        if (s.befehl === autoLetzterReview) return
+        autoLetzterReview = s.befehl
+        autoFolge++
+        $.ui.toast(t.autoSchritt.review)
+        await reviewAbschicken($, s.stand, s.befehl, spr)
+      } else if (s.art === 'compact') {
+        autoFolge++
+        $.ui.toast(t.autoSchritt.compact)
+        await komprimieren($, s.befehl, undefined, spr, s.weiter)
+      } else {
+        autoFolge++
+        $.ui.toast(t.autoSchritt.eskalation)
+        const name = `${modellKurz(s.auf.modell)}${s.auf.effort ? ` ${s.auf.effort}` : ''}`
+        const r = await $.prompt.submit({ text: t.eskalation(name), asUser: true })
+        if (r.drop !== undefined) $.ui.toast(t.nichtGesendet(r.drop))
+      }
+    }
+  } catch (err) {
+    $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
+  } finally {
+    schrittEnde()
   }
 }
 
@@ -840,6 +1058,8 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    // a typed /model or /compact is no prompt of the person's that would start auto mode's count over
+    if (vonPerson(e) && !(e.command && LOKALE_BEFEHLE.has(e.command.name))) autoNeu()
     if (startetRelease(e.text)) await update($, releaseLaeuft, () => true).catch(() => undefined)
     // the person answered otherwise (or the switch's own order went out): the hint is spent
     if (!gehoertZumWechsel(e.command?.name)) await update($, modellwahl, () => null).catch(() => undefined)
@@ -876,6 +1096,13 @@ export const register: Register = on => {
         // a release runs within its turn (merge script, deploys); once no subagent works on, it is done
         if (!laufen && (await read($, releaseLaeuft))) await update($, releaseLaeuft, () => false).catch(() => undefined)
         if (JSON.stringify(neu) !== JSON.stringify(alt)) await update($, hinweis, () => neu)
+        // Auto mode: only after an answer (not an interrupt, an error or a refusal), and never while a
+        // step of its own or a button's still hands over. Not awaited: commands and prompts queue until
+        // the session is idle, which it is once this hook has returned.
+        if (e.reason === 'answer' && e.answer.trim() !== '' && (await read($, auto)) && !schrittLaeuft() && sperre() === null) {
+          const plan = autoSchritte({ antwort, alt, neu, wahl: wahlNeu, vorher: await read($, vorher), agentenLaufen: laufen })
+          void autoAusfuehren($, plan, spr).catch(() => undefined)
+        }
       } catch {
         // reading the transcript failed: keep the buttons as they were
       }
@@ -917,6 +1144,7 @@ export const register: Register = on => {
     const hilfeOffen = await read($, hilfe)
     const wahl = await read($, modellwahl)
     const zurueckZu = await read($, vorher)
+    const autoJetzt = await read($, auto)
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
     const Svg = 'Svg' in els ? (els.Svg as ElementConstructor<SvgProps>) : undefined
@@ -1031,6 +1259,20 @@ export const register: Register = on => {
       }
     }
 
+    // Like the heavy-load button nothing goes through the session: the press writes the store, which
+    // every chat on this machine reads at the end of its next turn. A hint already on the row is not
+    // carried out by the press; its own button is right beside.
+    const autoDruecken = async () => {
+      try {
+        const neu = !autoJetzt
+        await $.store.set(AUTO_KEY, { an: neu })
+        await update($, auto, () => neu).catch(() => undefined)
+        $.ui.toast(neu ? t.autoAn : t.autoAus)
+      } catch (err) {
+        $.ui.toast(t.autoNichtGeschrieben(err instanceof Error ? err.message : String(err)))
+      }
+    }
+
     // Hover help: each button sits in a Box of its hover group; the matching text, drawn hidden
     // right of the row, shows while the pointer rests on the button (no hook runs, BoxHoverProps).
     const tipps: Array<[string, string]> = [
@@ -1038,6 +1280,7 @@ export const register: Register = on => {
       ['zurueck', t.tipp.zurueck(vorherName)],
       ['review', reviewLaeuft ? t.tipp.reviewLaeuft : t.tipp.review],
       ['compact', laeuftCompact ? t.tipp.compactLaeuft : t.tipp.compact],
+      ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
       ['live', laeuftRelease ? t.tipp.liveLaeuft : t.tipp.live],
       ['blitz', schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
       ['schwer', schwerOhne ? t.tipp.schwerAn : t.tipp.schwerAus],
@@ -1048,6 +1291,7 @@ export const register: Register = on => {
       zurueck: t.zurueck,
       review: t.review,
       compact: t.compact,
+      auto: t.auto,
       live: t.live,
       blitz: BLITZ,
       schwer: SCHWER,
@@ -1116,6 +1360,7 @@ export const register: Register = on => {
             />
           ),
         )}
+        {mitTipp('auto', <Button key="auto" label={t.auto} variant={autoJetzt ? 'primary' : 'secondary'} dimColor={!autoJetzt} onPress={autoDruecken} />)}
         {mitRelease
           ? mitTipp(
               'live',

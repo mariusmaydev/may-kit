@@ -68,12 +68,22 @@ A Claude Code mod that reads the last answer after every turn and highlights the
 | **↺** | after a switch | restores the model and effort from before the first switch |
 | **Review** | always; highlighted after a `REVIEW RECOMMENDATION` | sends *"Start review"* with the recommended commits; a subagent reviews, the session fixes |
 | **Compact** | always; highlighted after a compact hint | compacts with the instructions from the last `/compact` line; pressed right after a compact hint, it then sends the order to continue (not while a model switch is pending) |
+| **Auto** | always; highlighted = on | auto mode, for every chat on this machine: after each answer the panel presses the due button itself, see below |
 | **Live** | if the repo has `scripts/merge.ps1` | sends *"Release to production"*; the project's `CLAUDE.md` defines what that means |
 | **⚡** | if the repo has `.claude/working-mode` | toggles careful mode and fast mode for all sessions |
 | **🏋** | if the repo has `.claude/hooks/sperren.mjs` | switches the session lock "schwerlast" (type check, full tests: one session at a time) off or on **for this machine only**, by writing the untracked `.claude/sperren.local` itself; highlighted = lock off |
 | **?** | always | explains every visible button below the row |
 
 While a review, compaction or release runs, a spinner stands in for the button; clicking it clears the indicator by hand.
+
+**Auto mode.** With "Auto" on, the panel acts on the hints of an answer by itself; the rules for Claude stay the same.
+
+- **Down:** a `**Next:**` hint runs its `/compact`, `/model` and `/effort` and sends the order to carry out the task.
+- **Up:** once the turn on the switched model has ended, the model and effort from before come back, ahead of review and compaction. An `OPUS ESCALATION RECOMMENDED` goes back up with an order to take it over.
+- **Review:** a `REVIEW RECOMMENDATION` with commits starts the review.
+- **Compact:** a compact hint compacts with its instructions and then sends the order to continue; not while a subagent still works.
+- **Yours:** plan approval, the release and the working mode are never automatic. An answer that asks you something (`**Open:**`, a closing question) holds the switch and the compaction back, and a toast says so.
+- **Bounds:** the same switch recommended twice in a row pauses it, and so do 30 orders without a prompt of your own.
 
 The panel speaks the language of your `language` setting: German buttons, messages and orders for `german`, English for everything else. German orders are *"Review starten"*, *"Release nach production"* and *"Modus schnell"* / *"Modus sorgfältig"*; the older German markers (`**Weiter:**`, `REVIEW-EMPFEHLUNG`, `.claude/arbeitsmodus`) are still recognised.
 

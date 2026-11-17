@@ -53,6 +53,8 @@ declare module 'claude-code' {
       hilfe: boolean
       /** The language of the panel's texts and orders, from the `language` setting; "en" until read. */
       sprache: Sprache
+      /** Auto mode: the row's copy of the store's switch, which holds for every chat on this machine. */
+      auto: boolean
     }
   }
 }
