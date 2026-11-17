@@ -74,6 +74,8 @@ Plan: <path> [· then Opus review]
 
 Required content: model, effort, reason; plan file as soon as one has been written (§2); "then Opus review" if §5 already points to "Yes". The spelling `/model` → <model>, Effort <level> is fixed: the mod reads exactly it.
 
+**Choose first, compare second:** Pick the model by the criteria below as if nothing were running yet — the running model is no argument for itself. Only then compare. Running Opus and a Sonnet criterion is met → `**Next:**`, also for a small task; the "↺" button brings Opus back afterwards.
+
 **Compare before you recommend:** Check the recommended model against what is running — named in the system prompt and in the line `may-kit: running <model> <effort>` the panel puts beside each prompt. Same model is the "stays" case, even when only the effort differs: write the `**Model:**` line and carry on in the same turn — no `**Next:**`, no waiting for the user. If the effort you would pick differs from the running one, the line says so with the command, so the user can raise it for the next turn: `**Model:** Opus fits (xhigh would be better: /effort xhigh), because …`. `**Next:**` only when the model differs.
 
 **Plan mode:** The plan ends with the model line (§2). If it says "**Next:**", approval does **not** start the implementation: write the plan file, output the hint, end the answer. If it says "**Model:**" because the recommended model is already running, approval starts the implementation directly.
@@ -84,8 +86,9 @@ Required content: model, effort, reason; plan file as soon as one has been writt
 
 **Criteria:**
 - **Sonnet medium** — mechanical, fully defined work: repetitive changes, boilerplate, renames, simple tests, migration to a fixed interface, small refactorings without an architecture decision.
-- **Sonnet high** — **preferred executor** for well-planned implementation: architecture is settled, plan detailed, components known, target behavior and verification unambiguous, no fundamental decisions left to expect.
-- **Opus xhigh** — as soon as one applies: open architecture decision · unclear requirement or unclear system behavior · cause not understood · deep analysis only possible during implementation · complex interactions between systems · concurrency and race conditions · risky migration · security · complex state management · distributed or agent systems · an error would be systemic and hard to notice.
+- **Sonnet high** — **preferred executor** for well-planned implementation: architecture is settled, plan detailed, components known, target behavior and verification unambiguous, no fundamental decisions left to expect. **After an approved plan without a highest-level part it is the default**; Opus then needs a criterion from its list that the plan leaves open, named in the line.
+- **Small task without a plan** (one or two files, clear goal, cause known, no highest-level topic of the project): Sonnet too — medium if mechanical, high otherwise. No plan is needed for that.
+- **Opus xhigh** — as soon as one applies: open architecture decision · unclear requirement or unclear system behavior · cause not understood · deep analysis only possible during implementation · complex interactions between systems · concurrency and race conditions · risky migration · security · complex state management · distributed or agent systems · an error would be systemic and hard to notice. A criterion counts only for **the work still ahead in this task** — not because the project, the feature area or an earlier step had it.
 
 **Coupling to the project model:** If the project has its own autonomy or risk model (levels 1–3, risk classes S/M/L or similar), **its vocabulary prevails**:
 
@@ -94,6 +97,8 @@ Required content: model, effort, reason; plan file as soon as one has been writt
 | highest level (stop-and-wait / class L) | Opus xhigh, **no** delegating to Sonnet |
 | middle level (autonomous run with final check / class M) | plan + Sonnet high |
 | lowest level (fully autonomous / class S) | no planning phase, model line, work directly |
+
+What counts is the rating of the change at hand, not of the larger task it belongs to: a label fix inside a level-3 feature is not level 3.
 
 Without such a model, only the trigger list from §1 applies.
 
@@ -203,4 +208,4 @@ The MCP server `chrome-devtools` (user scope, `~/.claude.json`) hangs on **one**
 
 ---
 
-*Created 2026-09-03, tightened 2026-11-02, §3a compaction 2026-11-03, §3 model line before every implementation 2026-11-03, English with language-neutral markers 2026-11-03, §3 same model stays, effort from the panel's prompt line, Stop hook removed 2026-11-08, §3a hint never skipped, review and open question no blocker 2026-11-11.*
+*Created 2026-09-03, tightened 2026-11-02, §3a compaction 2026-11-03, §3 model line before every implementation 2026-11-03, English with language-neutral markers 2026-11-03, §3 same model stays, effort from the panel's prompt line, Stop hook removed 2026-11-08, §3a hint never skipped, review and open question no blocker 2026-11-11, §3 choose the model before comparing, Sonnet as default after a plan and for small tasks 2026-11-17.*

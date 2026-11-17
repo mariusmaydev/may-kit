@@ -593,12 +593,14 @@ async function laufendLesen($: Dollar): Promise<Vorher | null> {
  * The line the panel puts beside each prompt, unseen by the person (CLAUDE.md §3 "Compare before you
  * recommend"): the system prompt names the model, but nothing names the effort, and a guessed one made
  * Claude stop with "**Next:**" for nothing. Since 2026-11-11 it also reminds of the compaction hint at a
- * cut point (§3a), which a review recommendation used to block for good. About 55 tokens, behind the prompt: no extra request, the
+ * cut point (§3a), which a review recommendation used to block for good. Since 2026-11-17 it names the order
+ * "choose, then compare": "Same model → carry on" as the first words read as "stay where you are", and a
+ * switch to Sonnet was hardly ever recommended. About 70 tokens, behind the prompt: no extra request, the
  * prompt cache stays.
  */
 export function kontextZeile(aktuell: Vorher | null): string {
   const lauf = aktuell ? `running ${modellKurz(aktuell.modell)}${aktuell.effort ? ` ${aktuell.effort}` : ''}. ` : ''
-  return `may-kit: ${lauf}A turn that changes files starts with the **Model:** line (CLAUDE.md §3). Same model → carry on, no **Next:**. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
+  return `may-kit: ${lauf}A turn that changes files starts with the model choice (CLAUDE.md §3): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; Opus running and a Sonnet criterion met → **Next:**. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
 }
 
 /** What the session runs on now: the last request's, else /model and the effort setting; null if unreadable. */
