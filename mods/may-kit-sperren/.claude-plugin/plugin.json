@@ -1,6 +1,6 @@
 {
   "name": "may-kit-sperren",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Locks between parallel Claude sessions on one working tree: only work that really collides waits, each area as narrow as possible",
   "author": { "name": "Marius May" }
 }

@@ -40,7 +40,8 @@
  *           renews the explicit ones, warns when a deploy bundled foreign uncommitted code
  *   datei   PostToolUse Edit|Write|NotebookEdit — records the edited file, warns about foreign changes in it
  *   prompt  UserPromptSubmit — heartbeat, task label, lists other active sessions
- *   stop    Stop — releases the automatic locks left over in this turn
+ *   stop    Stop — releases the automatic locks the main loop left over in this turn;
+ *           SubagentStop — those a subagent's calls left over
  *   ende    SessionEnd — releases all locks of the session
  *   CLI     status | warten <bereich> [sekunden] | alle-aufheben (user only)
  *           nehmen <bereich> "<grund>" | freigeben [bereich]  (executed by the pre hook, which knows
@@ -48,7 +49,7 @@
  *
  * Fail-open on purpose: a broken lock hook must never stop work.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
 import { join, relative, isAbsolute, resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -257,26 +258,47 @@ const besetzt = (b) => ({ bereich: b, sitzung: "", grund: "wird gerade genommen"
 /** The lock file of an area: null (none), the lock, or the stand-in "besetzt" while it is unreadable. */
 function sperrZustand(b) {
   const pfad = join(dir, sperrDatei(b));
-  let text;
+  for (let versuch = 0; ; versuch++) {
+    try {
+      const s = JSON.parse(readFileSync(pfad, "utf8"));
+      if (s && typeof s === "object" && s.sitzung) return s;
+      break; // readable, but no lock: half-written
+    } catch (e) {
+      if (e?.code === "ENOENT") return null;
+      if (e instanceof SyntaxError) break; // half-written
+      // Windows refuses the read while another process renames onto the file (EPERM, EBUSY). That
+      // passes within milliseconds, whatever the file's age (a lock held for minutes is renewed this
+      // way): read again. Only a read that keeps failing (EACCES, a directory of that name) is
+      // judged by the age below, like a half-written file.
+      if (versuch >= 2) break;
+      schlafen(40);
+    }
+  }
+  let alter;
   try {
-    text = readFileSync(pfad, "utf8");
+    alter = Date.now() - statSync(pfad).mtimeMs;
   } catch (e) {
-    // Windows refuses the read while another process renames onto the file (EPERM, EBUSY): held
-    return e?.code === "ENOENT" ? null : besetzt(b);
+    return e?.code === "ENOENT" ? null : besetzt(b); // gone in between, or not even its age is readable
   }
-  try {
-    const s = JSON.parse(text);
-    if (s && typeof s === "object" && s.sitzung) return s;
-  } catch {
-    // half-written
-  }
-  try {
-    if (Date.now() - statSync(pfad).mtimeMs <= UNLESBAR_MS) return besetzt(b);
-  } catch {
-    return null; // gone in between
-  }
+  if (alter <= UNLESBAR_MS) return besetzt(b);
   loeschen(sperrDatei(b));
   return null;
+}
+
+/** Whether an area's lock file is debris that cannot even be removed: there, unreadable, and old. */
+function truemmer(b) {
+  const pfad = join(dir, sperrDatei(b));
+  try {
+    const s = JSON.parse(readFileSync(pfad, "utf8"));
+    if (s && typeof s === "object" && s.sitzung) return false;
+  } catch (e) {
+    if (e?.code === "ENOENT") return false;
+  }
+  try {
+    return Date.now() - statSync(pfad).mtimeMs > UNLESBAR_MS;
+  } catch {
+    return false;
+  }
 }
 
 /** Removes a lock file only if it still holds what was read: a lock taken since then stays. */
@@ -287,6 +309,16 @@ function loeschenWenn(b, gelesen) {
 
 /** The tool calls of the holder that an automatic lock still covers (a lock from before knew one). */
 const werkzeugeVon = (s) => (Array.isArray(s.werkzeuge) ? s.werkzeuge : s.werkzeug ? [s.werkzeug] : []);
+
+/** The lock with only these calls left; `agenten` names the subagent of a call that came from one. */
+function mitAufrufen(s, rest) {
+  const neu = { ...s, werkzeuge: rest };
+  delete neu.werkzeug;
+  const agenten = Object.fromEntries(Object.entries(s.agenten || {}).filter(([w]) => rest.includes(w)));
+  if (Object.keys(agenten).length) neu.agenten = agenten;
+  else delete neu.agenten;
+  return neu;
+}
 
 const kurz = (id) => String(id || "ohne-id").slice(0, 8);
 const sitzungsDatei = (id) => `sitzung-${id}.json`;
@@ -347,15 +379,26 @@ function fremdeImWeg(b, id) {
   return alleSperren().find((s) => s.sitzung !== id && s.bereich !== b && familie(s.bereich) === "functions" && (b === "functions" || s.bereich === "functions")) || null;
 }
 
-/** Returns null on success, or the foreign lock that blocks. */
-function nehmen(b, id, grund, werkzeug, explizit) {
+/**
+ * Returns null on success, or the foreign lock that blocks. `agent`: the subagent the call comes from
+ * (PreToolUse carries its id), absent for the main loop.
+ */
+function nehmen(b, id, grund, werkzeug, explizit, agent = null) {
   verzeichnis();
   const jetzt = Date.now();
   const sperre = { bereich: b, sitzung: id, grund, werkzeuge: werkzeug ? [werkzeug] : [], explizit, seit: jetzt, bis: jetzt + (explizit ? TTL_EXPLIZIT : TTL_AUTO) };
+  if (werkzeug && agent) sperre.agenten = { [werkzeug]: agent };
   const quer = fremdeImWeg(b, id);
   if (quer) return quer;
   for (let versuch = 0; versuch < 3; versuch++) {
-    const vorhanden = sperreLesen(b);
+    let vorhanden = sperreLesen(b);
+    // Unreadable for a moment may be the session's own lock while another of its calls rewrites it
+    // (a subagent beside the main loop): look again before taking it for a foreign one. An area
+    // without waiting would otherwise block at once.
+    for (let i = 0; i < 5 && vorhanden?.unlesbar; i++) {
+      schlafen(60);
+      vorhanden = sperreLesen(b);
+    }
     if (vorhanden && vorhanden.sitzung !== id) return vorhanden;
     if (vorhanden) {
       // own lock: renew, never downgrade an explicit lock to an automatic one
@@ -363,10 +406,12 @@ function nehmen(b, id, grund, werkzeug, explizit) {
       if (explizit) Object.assign(vorhanden, { explizit: true, grund });
       // Every call of the session in the area is listed, and the lock goes with the last of them:
       // two calls that overlap (a subagent beside the main loop) must not free it under each other.
-      // A call that was denied after this hook leaves its entry; the Stop hook clears it.
-      else if (werkzeug) {
+      // A call that was denied after this hook leaves its entry; the Stop hook clears it. An explicit
+      // lock lists nothing: it does not go with a call, and the list would grow with every command.
+      else if (werkzeug && !vorhanden.explizit) {
         vorhanden.werkzeuge = [...new Set([...werkzeugeVon(vorhanden), werkzeug])];
         delete vorhanden.werkzeug;
+        if (agent) vorhanden.agenten = { ...(vorhanden.agenten || {}), [werkzeug]: agent };
       }
       schreiben(sperrDatei(b), vorhanden);
       return null;
@@ -380,25 +425,30 @@ function nehmen(b, id, grund, werkzeug, explizit) {
     }
   }
   // Never free by default: whoever could neither read a foreign lock nor create its own has not got it.
-  return sperreLesen(b) ?? besetzt(b);
+  // The one exception is debris nobody can read or remove (no rights, a directory of that name):
+  // fail-open, a broken lock must never stop work.
+  return sperreLesen(b) ?? (truemmer(b) ? null : besetzt(b));
 }
 
-/** A call's end: it leaves the automatic locks of its session; one that no other call still covers is released. */
-function auslaufen(id, werkzeug) {
+/**
+ * A call's end: it leaves the automatic locks of its session; one that no other call still covers is
+ * released. `nur`: only these areas, for a call that gives back what it just took (never a lock that
+ * other calls of the session are listed in).
+ */
+function auslaufen(id, werkzeug, nur = null) {
   for (const f of existsSync(dir) ? readdirSync(dir) : []) {
     if (!f.startsWith("bereich-")) continue;
     const s = lesen(f);
     if (!s || s.sitzung !== id || s.explizit) continue;
+    if (nur && !nur.includes(s.bereich)) continue;
     const liste = werkzeugeVon(s);
-    // no id on either side: as before, the call's end releases the lock
-    if (!werkzeug || liste.length === 0) loeschen(f);
-    else if (liste.includes(werkzeug)) {
+    if (!werkzeug || liste.length === 0) {
+      // no id on either side: as before, the call's end releases the lock
+      if (!nur || liste.length === 0) loeschen(f);
+    } else if (liste.includes(werkzeug)) {
       const rest = liste.filter((w) => w !== werkzeug);
       if (rest.length === 0) loeschen(f);
-      else {
-        delete s.werkzeug;
-        schreiben(f, { ...s, werkzeuge: rest });
-      }
+      else schreiben(f, mitAufrufen(s, rest));
     }
   }
 }
@@ -548,18 +598,21 @@ function pre(event, cfg) {
   const beginn = Date.now();
   const frist = beginn + wartezeit();
   const grund = text.replace(/\s+/g, " ").slice(0, 120);
+  const werkzeug = event.tool_use_id || null;
+  const agent = event.agent_id || null;
   for (const b of bereiche.filter((x) => !aus(cfg, x))) {
-    let fremd = nehmen(b, id, grund, event.tool_use_id || null, false);
+    let fremd = nehmen(b, id, grund, werkzeug, false, agent);
     // a foreign command of seconds: wait for it here, so the session never has to come back
     let gewartet = false;
     while (fremd && KURZ.has(b) && !fremd.explizit && Date.now() + TAKT <= frist) {
       gewartet = true;
       schlafen(TAKT);
-      fremd = nehmen(b, id, grund, event.tool_use_id || null, false);
+      fremd = nehmen(b, id, grund, werkzeug, false, agent);
     }
     if (fremd) {
-      // all or nothing: give back what this call already took
-      freigeben(id, (s) => !s.explizit && genommen.includes(s.bereich));
+      // All or nothing: give back what this call already took. Only its own entry: a lock that
+      // another running call of the session is listed in stays with that call.
+      auslaufen(id, werkzeug, genommen);
       blockieren(b, fremd, text, gewartet ? Date.now() - beginn : 0);
     }
     genommen.push(b);
@@ -666,11 +719,26 @@ function prompt(event) {
   );
 }
 
-// End of a turn: no foreground tool of this session is running any more. Catches automatic locks
+// End of a turn: no foreground tool of the main loop is running any more. Catches automatic locks
 // whose post hook never came (call denied, interrupted). Explicit locks stay until "freigeben",
-// SessionEnd or their time has run out.
+// SessionEnd or their time has run out. A subagent in the background runs on past the turn under the
+// same session id: what its calls hold stays, and goes with its own end (SubagentStop, same handler).
 function stop(event) {
-  freigeben(event.session_id, (s) => !s.explizit);
+  const id = event.session_id;
+  const subagent = event.hook_event_name === "SubagentStop";
+  if (subagent && !event.agent_id) return;
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) {
+    if (!f.startsWith("bereich-")) continue;
+    const s = lesen(f);
+    if (!s || s.sitzung !== id || s.explizit) continue;
+    const liste = werkzeugeVon(s);
+    const agenten = s.agenten || {};
+    // what stays: at a turn's end the calls of subagents, at a subagent's end everything but its own
+    const rest = liste.filter((w) => (subagent ? agenten[w] !== event.agent_id : Boolean(agenten[w])));
+    if (subagent && rest.length === liste.length) continue;
+    if (rest.length === 0) loeschen(f);
+    else schreiben(f, mitAufrufen(s, rest));
+  }
 }
 
 function ende(event) {
@@ -690,11 +758,15 @@ function ende(event) {
  * never inside data: a commit message or a grep pattern that names the call is no call (2026-11-17:
  * such a commit took a lock, and after "nehmen git" was refused it would have been blocked).
  */
-const CLI = new RegExp(`${VOR}node(?:\\.exe)?\\s+(?:\\S*sperren\\.mjs|"")\\s+(nehmen|freigeben)\\b[ \\t]*([\\w-]*)`);
+// Before "node": variables set for the one command (FOO=1 node …), and node by its path. A call inside
+// another command's argument (bash -c "…", timeout 5 node …) is data and stays one.
+const CLI = new RegExp(`${VOR}(?:[A-Za-z_]\\w*=\\S*\\s+)*(?:\\S*[\\\\/])?node(?:\\.exe)?\\s+(?:\\S*sperren\\.mjs|"")\\s+(nehmen|freigeben)\\b[ \\t]*([\\w-]*)`);
 export function cliAufruf(text) {
   const roh = String(text || "");
   if (!/sperren\.mjs/.test(roh)) return null;
-  const m = ohneDaten(roh).match(CLI);
+  // node by a quoted path with blanks (& "C:\Program Files\nodejs\node.exe" …) is the program, not data
+  const benannt = roh.replace(/(["'])[^"'\n]*[\\/]node(?:\.exe)?\1/gi, "node");
+  const m = ohneDaten(benannt).match(CLI);
   if (!m) return null;
   // the reason is data (quoted, with spaces): read from the raw text
   const g = roh.match(/sperren\.mjs["']?\s+(?:nehmen|freigeben)\b\s*[\w-]*\s*["']([^"']*)["']/);
@@ -722,8 +794,21 @@ function cli(args) {
   if (aktion === "alle-aufheben") {
     // emergency exit for the user, e.g. after a crashed session; sessions themselves never call it
     const sperren = alleSperren();
-    for (const s of sperren) loeschen(sperrDatei(s.bereich));
-    console.log(sperren.length ? `Aufgehoben: ${sperren.map((s) => `${s.bereich} (${beschreibung(s.sitzung)})`).join(", ")}` : "Keine Sperren.");
+    // every lock file, the unreadable ones too (debris of a crash, a directory of that name)
+    const dateien = (existsSync(dir) ? readdirSync(dir) : []).filter((f) => f.startsWith("bereich-"));
+    for (const f of dateien) {
+      try {
+        rmSync(join(dir, f), { recursive: true, force: true });
+      } catch {
+        // stays; "status" keeps showing nothing for it, the hook lets work through (fail-open)
+      }
+    }
+    const unlesbar = dateien.length - sperren.length;
+    console.log(
+      dateien.length
+        ? `Aufgehoben: ${[...sperren.map((s) => `${s.bereich} (${beschreibung(s.sitzung)})`), ...(unlesbar > 0 ? [`${unlesbar} unlesbare Sperrdatei(en)`] : [])].join(", ")}`
+        : "Keine Sperren.",
+    );
     return;
   }
   const cfg = schalter();

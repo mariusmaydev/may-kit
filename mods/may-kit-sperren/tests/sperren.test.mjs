@@ -106,6 +106,8 @@ const MIN = 60 * 1000;
 
 // No test of the hook may hang: a child process that never reports back would keep node:test alive for good.
 const OPT = { timeout: 30_000 };
+// nor may a hook run as a child: spawnSync without a limit would wait for it for good
+const KIND_MS = 20_000;
 const angelegt = [];
 after(() => {
   for (const d of angelegt) rmSync(d, { recursive: true, force: true });
@@ -120,7 +122,7 @@ function repo() {
 }
 const umgebung = (d) => ({ ...process.env, CLAUDE_PROJECT_DIR: d });
 const ereignis = (sitzung, command, nr = "t1") => JSON.stringify({ session_id: sitzung, tool_name: "Bash", tool_use_id: nr, tool_input: { command } });
-const hook = (d, modus, sitzung, command, ...args) => spawnSync(process.execPath, [SKRIPT, modus, ...args], { input: ereignis(sitzung, command), encoding: "utf8", env: umgebung(d) });
+const hook = (d, modus, sitzung, command, ...args) => spawnSync(process.execPath, [SKRIPT, modus, ...args], { input: ereignis(sitzung, command), encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
 const sperre = (d, bereich) => {
   const datei = join(d, ".claude", "state", "sperren", `bereich-${bereich}.json`);
   return existsSync(datei) ? JSON.parse(readFileSync(datei, "utf8")) : null;
@@ -144,7 +146,7 @@ test("git is never taken explicitly; the automatic lock lives for one command", 
 // call that was still running (a subagent beside the main loop), and a foreign session got in.
 test("two overlapping calls of one session: the lock goes with the last of them", OPT, () => {
   const d = repo();
-  const lauf = (modus, nr) => spawnSync(process.execPath, [SKRIPT, modus], { input: ereignis("aaaa", "git commit --only a.ts -m x", nr), encoding: "utf8", env: umgebung(d) });
+  const lauf = (modus, nr) => spawnSync(process.execPath, [SKRIPT, modus], { input: ereignis("aaaa", "git commit --only a.ts -m x", nr), encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
   assert.equal(lauf("pre", "t1").status, 0);
   assert.equal(lauf("pre", "t2").status, 0);
   lauf("post", "t2");
@@ -265,4 +267,125 @@ test("a foreign git command is waited for inside the hook, up to the given secon
   assert.match(r.stderr, /Der Hook hat bereits \d+ s gewartet/);
   assert.ok(Date.now() - start >= 500);
   assert.equal(sperre(d, "git").sitzung, "bbbb");
+});
+
+// ---------- review 2026-11-17, second round (S1 to S7) ----------
+
+const ereignisVon = (felder) => JSON.stringify({ tool_name: "Bash", ...felder });
+const lauf = (d, modus, felder, ...args) => spawnSync(process.execPath, [SKRIPT, modus, ...args], { input: ereignisVon(felder), encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
+
+// S1: giving back what a blocked call had taken deleted the whole lock file, also under another call
+// of the session that was still running in that area.
+test("a blocked call gives back only its own entry, not the lock of another running call", OPT, () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "bbbb", "npx supabase db push").status, 0);
+  const beides = "git add a.sql && npx supabase db push";
+  // nothing held before: the git lock the call took on its way goes again
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t0", tool_input: { command: beides } }, "1").status, 2);
+  assert.equal(sperre(d, "git"), null);
+  // another call of the session runs in git: its lock stays, and keeps foreign sessions out
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t1", tool_input: { command: "git commit --only a.ts -m x" } }).status, 0);
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t2", tool_input: { command: beides } }, "1").status, 2);
+  assert.deepEqual(sperre(d, "git").werkzeuge, ["t1"]);
+  assert.equal(hook(d, "pre", "cccc", "git add c.ts", "1").status, 2);
+  assert.equal(sperre(d, "datenbank").sitzung, "bbbb");
+});
+
+// S2: the turn's end released every automatic lock of the session, also the one a subagent in the
+// background still worked under (same session id).
+test("the end of a turn leaves the lock of a subagent that runs on; the subagent's end clears its own", OPT, () => {
+  const d = repo();
+  const dbtest = { command: "npm run db:test" };
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "s1", agent_id: "ag1", tool_input: dbtest }).status, 0);
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t1", tool_input: dbtest }).status, 0); // denied afterwards: no post
+  assert.deepEqual(sperre(d, "dbtest").werkzeuge, ["s1", "t1"]);
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
+  assert.deepEqual(sperre(d, "dbtest").werkzeuge, ["s1"]);
+  assert.deepEqual(sperre(d, "dbtest").agenten, { s1: "ag1" });
+  assert.equal(hook(d, "pre", "bbbb", "npm run db:test").status, 2);
+  // another subagent's end does not touch it
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "SubagentStop", agent_id: "ag2" });
+  assert.deepEqual(sperre(d, "dbtest").werkzeuge, ["s1"]);
+  // its own end does: the leftover of a call that was denied inside the subagent
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "SubagentStop", agent_id: "ag1" });
+  assert.equal(sperre(d, "dbtest"), null);
+
+  // a subagent's call that ends normally releases as any other
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "s2", agent_id: "ag1", tool_input: dbtest }).status, 0);
+  lauf(d, "post", { session_id: "aaaa", tool_use_id: "s2", agent_id: "ag1", tool_input: dbtest });
+  assert.equal(sperre(d, "dbtest"), null);
+  // without a subagent the turn's end clears as before
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t3", tool_input: dbtest }).status, 0);
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
+  assert.equal(sperre(d, "dbtest"), null);
+});
+
+// S3: a lock file that cannot be read for good (no rights, a directory of that name) counted as held
+// without limit, and "alle-aufheben" left it.
+test("a lock file nobody can read or remove stops work only while it is fresh; alle-aufheben clears it", OPT, () => {
+  const d = repo();
+  const zustand = join(d, ".claude", "state", "sperren");
+  const datei = join(zustand, "bereich-datenbank.json");
+  mkdirSync(datei, { recursive: true });
+  assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 2);
+  const alt = new Date(Date.now() - 60_000);
+  utimesSync(datei, alt, alt);
+  // fail-open: the command runs, though no lock could be written
+  assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 0);
+  assert.equal(existsSync(datei), true);
+  const r = spawnSync(process.execPath, [SKRIPT, "alle-aufheben"], { encoding: "utf8", env: umgebung(d), timeout: KIND_MS });
+  assert.match(r.stdout, /1 unlesbare Sperrdatei/);
+  assert.equal(existsSync(datei), false);
+  assert.equal(hook(d, "pre", "aaaa", "npx supabase db push").status, 0);
+  assert.equal(sperre(d, "datenbank").sitzung, "aaaa");
+});
+
+// S4: the session's own lock, unreadable for the moment another of its calls rewrote it, was taken for
+// a foreign one: blocked at once in every area the hook does not wait in.
+test("the session's own lock, unreadable for a moment, is read again instead of blocking", OPT, async () => {
+  const d = repo();
+  const zustand = join(d, ".claude", "state", "sperren");
+  mkdirSync(zustand, { recursive: true });
+  const datei = join(zustand, "bereich-datenbank.json");
+  writeFileSync(datei, "");
+  const kind = spawn(process.execPath, [SKRIPT, "pre"], { env: umgebung(d) });
+  const ende = new Promise((r) => kind.on("close", r));
+  kind.stdin.end(ereignis("aaaa", "npx supabase db push", "t2"));
+  await new Promise((r) => setTimeout(r, 280));
+  const jetzt = Date.now();
+  writeFileSync(datei, JSON.stringify({ bereich: "datenbank", sitzung: "aaaa", grund: "x", werkzeuge: ["t1"], explizit: false, seit: jetzt, bis: jetzt + 30 * MIN }));
+  assert.equal(await ende, 0);
+  assert.deepEqual(sperre(d, "datenbank").werkzeuge, ["t1", "t2"]);
+});
+
+// S6: the call was only seen behind a bare "node".
+test("the lock CLI is seen behind a variable assignment and behind node by its path", OPT, () => {
+  assert.deepEqual(cliAufruf('& "C:\\Program Files\\nodejs\\node.exe" .claude/hooks/sperren.mjs nehmen dbtest "frischer Stack"'), { aktion: "nehmen", bereich: "dbtest", grund: "frischer Stack" });
+  assert.deepEqual(cliAufruf("FOO=1 BAR=2 node .claude/hooks/sperren.mjs freigeben dbtest"), { aktion: "freigeben", bereich: "dbtest", grund: "" });
+  assert.deepEqual(cliAufruf('cd x; /usr/bin/node ../may-kit/mods/may-kit-sperren/hooks/sperren.mjs nehmen pakete "npm ci"'), { aktion: "nehmen", bereich: "pakete", grund: "npm ci" });
+  assert.deepEqual(cliAufruf("C:\\nodejs\\node.exe .claude\\hooks\\sperren.mjs nehmen datenbank"), { aktion: "nehmen", bereich: "datenbank", grund: "" });
+  // inside another command's argument it stays data
+  assert.equal(cliAufruf('bash -c "node .claude/hooks/sperren.mjs nehmen dbtest"'), null);
+  assert.equal(cliAufruf("timeout 5 node .claude/hooks/sperren.mjs nehmen dbtest"), null);
+  assert.equal(cliAufruf('echo "C:\\Program Files\\nodejs\\node.exe" sperren.mjs nehmen dbtest'), null);
+  const d = repo();
+  assert.equal(hook(d, "pre", "aaaa", '& "C:\\Program Files\\nodejs\\node.exe" .claude/hooks/sperren.mjs nehmen git "Commit"').status, 2);
+  assert.equal(hook(d, "pre", "aaaa", 'FOO=1 node .claude/hooks/sperren.mjs nehmen datenbank "Migration"').status, 0);
+  assert.equal(sperre(d, "datenbank").explizit, true);
+});
+
+// S7: under an explicit lock every command of the holder added its call to the list, and none left it.
+test("an explicit lock lists no calls, however many commands run under it", OPT, () => {
+  const d = repo();
+  assert.equal(hook(d, "pre", "aaaa", 'node .claude/hooks/sperren.mjs nehmen datenbank "Migration x"').status, 0);
+  for (const nr of ["t1", "t2", "t3"]) {
+    const felder = { session_id: "aaaa", tool_use_id: nr, tool_input: { command: "npx supabase db push" } };
+    assert.equal(lauf(d, "pre", felder).status, 0);
+    lauf(d, "post", felder);
+  }
+  assert.deepEqual(sperre(d, "datenbank").werkzeuge, []);
+  assert.equal(sperre(d, "datenbank").explizit, true);
+  // and the turn's end leaves it
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
+  assert.equal(sperre(d, "datenbank").explizit, true);
 });
