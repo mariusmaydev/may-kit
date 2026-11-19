@@ -548,3 +548,33 @@ test('auto mode: no button starts an action beside a running chain', async ($, o
   await b.warten()
   expect(b.vomPlugin).toEqual([ORDER])
 })
+
+// Review 2026-11-19: a notification dequeued between the turn's end and the chain started a turn whose
+// answer nobody read, and the chain went on with the stale hint; a /cost typed meanwhile stopped it.
+test('auto mode: another message before the chain stops it; a local command that only looks does not', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('Auto stopped: a message came in between')
+
+  // /model typed by the person is a step in
+  await b.beginn('t2')
+  await b.ende('t2')
+  await $.prompt.submit({ text: '', wait: false, origin: { kind: 'composer' }, command: { name: 'model', args: 'opus' } } as never)
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
+
+  // /cost during the turn and before the chain: the order goes out all the same
+  await b.beginn('t3')
+  await $.prompt.submit({ text: '', wait: false, origin: { kind: 'composer' }, command: { name: 'cost', args: '' } } as never)
+  await b.ende('t3')
+  await $.prompt.submit({ text: '', wait: false, origin: { kind: 'composer' }, command: { name: 'cost', args: '' } } as never)
+  await b.warten()
+  expect(b.vomPlugin).toEqual([ORDER])
+})

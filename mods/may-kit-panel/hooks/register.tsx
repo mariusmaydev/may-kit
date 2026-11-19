@@ -143,8 +143,9 @@ const DE = {
     grenze: (n: number) => `Auto pausiert nach ${n} Schritten ohne dich. Dein nächster Prompt setzt fort.`,
   },
   autoHalt: {
-    agenten: 'Auto wartet: Ein Subagent arbeitet noch',
+    agenten: 'Auto setzt diesen Schritt aus: Ein Subagent arbeitet noch. Der Knopf bleibt, danach selbst drücken',
     person: 'Auto angehalten: Du hast selbst geschrieben',
+    runde: 'Auto angehalten: Eine Nachricht kam dazwischen',
     aus: 'Auto angehalten: ausgeschaltet',
     review: 'Auto: Dieses Review wurde schon gestartet',
   },
@@ -243,8 +244,9 @@ const EN: typeof DE = {
     grenze: (n: number) => `Auto paused after ${n} steps without you. Your next prompt resumes it.`,
   },
   autoHalt: {
-    agenten: 'Auto waits: a subagent is still at work',
+    agenten: 'Auto skips this step: a subagent is still at work. The button stays, press it afterwards',
     person: 'Auto stopped: you wrote yourself',
+    runde: 'Auto stopped: a message came in between',
     aus: 'Auto stopped: switched off',
     review: 'Auto: this review was already started',
   },
@@ -427,29 +429,26 @@ export function nachAntwort(alt: Hinweis | null, antwort: string, agentenLaufen 
 
 const HINWEISZEILE = /^\*\*(?:Compact now|Jetzt komprimieren|Next|Weiter|Model|Modell):\*\*|^Plan:/
 // a question mark that ends a sentence: behind it a blank, a closing mark or the line's end ("?.", "?x=1" are code)
-const FRAGT = /\?(?=[\s"'“”’)\]*_]|$)/
+const FRAGT = /\?(?=[\s"'“”’«»‹›)\]*_|<]|$)/
 const ohneCode = (z: string) => z.replace(/`[^`]*`/g, '')
 
 /**
- * Whether an answer hands a decision to the person: an "**Open:**" point that asks something, or a
- * question among the last two lines of prose. Code blocks (the /compact command, the review block), the
- * hint lines, lists and tables are no prose: a question followed by its options still counts. An Open
- * point that merely notes what is pending (a device test) is no question: §3a lets the compaction go on.
+ * Whether an answer asks the person something: a question mark that ends a sentence, anywhere in it,
+ * be it prose, a list, a table or a quote. Code is none (the /compact command, the review block, inline
+ * code), nor are the hint lines. An "**Open:**" point that merely notes what is pending (a device test)
+ * asks nothing: §3a lets the compaction go on.
+ *
+ * Wide on purpose (review 2026-11-19): a question read as none makes auto mode compact and send the
+ * order to go on over the person's head; a rhetorical question read as one only holds a step back,
+ * with a toast and the button still there. Where in the answer the question stands is no measure: it
+ * came as a bullet under "Open", as a numbered list, before a table of options, three lines from the end.
  */
 export function offeneFrage(antwort: string): boolean {
-  const zeilen = antwort
+  return antwort
     .replace(/```[\s\S]*?```/g, '')
     .split(/\r?\n/)
     .map(z => z.trim())
-  const offen = zeilen.findIndex(z => /^(?:\*\*)?(?:Open|Offen):(?:\*\*)?/.test(z))
-  if (offen >= 0) {
-    // the Open point reaches to the next hint line
-    let ende = zeilen.findIndex((z, i) => i > offen && HINWEISZEILE.test(z))
-    if (ende < 0) ende = zeilen.length
-    if (zeilen.slice(offen, ende).some(z => FRAGT.test(ohneCode(z)))) return true
-  }
-  const prosa = zeilen.filter(z => z !== '' && !HINWEISZEILE.test(z) && !/^(?:[-*+]\s|\d+[.)]\s|\||>)/.test(z))
-  return prosa.slice(-2).some(z => FRAGT.test(ohneCode(z)))
+    .some(z => !HINWEISZEILE.test(z) && FRAGT.test(ohneCode(z)))
 }
 
 /** Whether an answer is the executing model's escalation (CLAUDE.md §4). */
@@ -483,7 +482,8 @@ export type AutoWartet = null | 'frage' | 'agenten'
 /**
  * The steps auto mode takes after an answer, in order; `wartet` says why one was held back. Only hints
  * of this very answer count: the row keeps a hint for turns, and acting on a kept one would repeat a
- * step with every answer that follows.
+ * step with every answer that follows. A step held back is therefore not made up for later: the turn a
+ * finished subagent starts no longer carries the hint. The toast says so, and the button stays.
  *
  * Down: a "**Next:**" hint is carried out (compact, model, effort, order). Up: only where a stage ends
  * (a review recommendation, a compact hint, an escalation), ahead of review and compaction (§3a: the
@@ -513,7 +513,8 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
   if (eskalation) {
     // on the stronger model already there is nobody to hand it to: the person decides
     if (hoch) schritte.push({ art: 'eskalation', auf: hoch })
-    return { schritte, wartet: null }
+    // held back by a working subagent: said, not passed over in silence
+    return { schritte, wartet: l.vorher !== null && l.agentenLaufen ? 'agenten' : null }
   }
   if (review?.reviewBefehl) {
     schritte.push({ art: 'review', stand: review, befehl: review.reviewBefehl })
@@ -527,9 +528,23 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
   return { schritte, wartet: null }
 }
 
-/** Whether a submitted prompt is the person's own: typed, sent from a phone or by the host, not a plugin's or a notification. */
+/** Whether a submitted prompt is the person's own: typed, sent from a phone, from Slack or by the host, not a plugin's or a notification. */
 export const vonPerson = (e: { isMeta?: boolean; origin?: { kind: string } }) =>
-  !e.isMeta && (e.origin === undefined || ['composer', 'bridge', 'sdk', 'unclassified'].includes(e.origin.kind))
+  !e.isMeta && (e.origin === undefined || ['composer', 'bridge', 'sdk', 'unclassified', 'slack-ping'].includes(e.origin.kind))
+
+// Local commands with which the person takes the session's course into their own hands. Any other
+// local command (/cost, /context, /status) only looks: it stops no chain and spends no turn's end.
+const EINGRIFF = new Set(['clear', 'compact', 'effort', 'fast', 'model', 'resume', 'rewind'])
+
+/**
+ * What a submitted prompt is to a chain of auto mode: the person stepping in, another source's message
+ * (a notification, a peer, a schedule: its turn's answer wants reading before anything goes on), or
+ * nothing (the panel's own orders and commands, a local command that only looks).
+ */
+export function eingriff(e: { isMeta?: boolean; origin?: { kind: string; name?: string }; command?: { name: string } }): 'person' | 'andere' | null {
+  if (vonPerson(e)) return e.command && LOKALE_BEFEHLE.has(e.command.name) && !EINGRIFF.has(e.command.name) ? null : 'person'
+  return e.origin?.kind === 'plugin' && e.origin.name === 'may-kit-panel' ? null : 'andere'
+}
 
 /** Reads the panel language, the repo's mode and its release script into the atoms; at session start and after each turn. */
 async function umgebungLesen($: Dollar) {
@@ -723,8 +738,14 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
     if (wahl.compactOffen && !(await verdichten($, wahl.compactBefehl, spr))) return
     if (await halt?.()) return
     // saved only now: a switch that stopped before /model leaves nothing to go back from
-    await vorherMerken($, vorWechsel)
-    await $.command.run({ command: 'model', args: wahl.modell })
+    const gemerkt = await vorherMerken($, vorWechsel)
+    try {
+      await $.command.run({ command: 'model', args: wahl.modell })
+    } catch (err) {
+      // nothing was switched: what this call saved would be a way "back" to where the session stands
+      if (gemerkt) await update($, vorher, () => null).catch(() => undefined)
+      throw err
+    }
     zuletzt = nachBefehl(zuletzt ?? vorWechsel, 'model', wahl.modell)
     const befehle = await $.command.list().catch(() => [])
     if (befehle.some(c => c.name === 'effort')) {
@@ -810,12 +831,15 @@ async function aktuellLesen($: Dollar): Promise<Vorher | null> {
 
 // Only the first switch saves: after Sonnet high → Sonnet medium, "back" still means the
 // model the person had before the switches, not the one in between.
-async function vorherMerken($: Dollar, aktuell: Vorher | null) {
-  if (!aktuell) return
+async function vorherMerken($: Dollar, aktuell: Vorher | null): Promise<boolean> {
+  if (!aktuell) return false
   try {
-    if ((await read($, vorher)) === null) await update($, vorher, () => aktuell)
+    if ((await read($, vorher)) !== null) return false
+    await update($, vorher, () => aktuell)
+    return true
   } catch {
     // not saved: the reset button just stays away
+    return false
   }
 }
 
@@ -845,31 +869,35 @@ export async function modellZuruecksetzen($: Dollar, v: Vorher, s?: Sperre, spr:
 // a switch compacts before its order goes out. While one runs, that turn's end is no answer for auto
 // mode to act on (it would take the model back up in the middle of the switch down), and no button
 // starts a second one beside it. Each step with its own start: one that never comes back stops counting
-// after SCHRITT_MS and holds up nothing else. Module variables: a reload starts them over.
+// after its time (SCHRITT_MS unless given) and holds up nothing else. Module variables: a reload starts
+// them over.
 const SCHRITT_MS = 10 * 60_000
 const offeneSchritte = new Map<number, number>()
 let schrittNr = 0
-const schrittBeginn = () => {
+const schrittBeginn = (ms = SCHRITT_MS) => {
   const nr = ++schrittNr
-  offeneSchritte.set(nr, Date.now())
+  offeneSchritte.set(nr, Date.now() + ms)
   return nr
 }
 const schrittEnde = (nr: number) => void offeneSchritte.delete(nr)
 const schrittLaeuft = () => {
   const jetzt = Date.now()
-  for (const [nr, seit] of offeneSchritte) {
-    if (jetzt - seit < SCHRITT_MS) return true
+  for (const [nr, bis] of offeneSchritte) {
+    if (jetzt < bis) return true
     offeneSchritte.delete(nr)
   }
   return false
 }
 
-// What came last, in order: a prompt of the person's, or the start of a turn of the main loop. A
-// prompt typed into a running turn comes after that turn's start: its end is then not auto mode's to
-// act on, and a chain already under way stops before its next step (2026-11-17, review: "Stop, don't
-// implement yet" typed into the turn was followed by the switch and the order all the same).
+// What came last, in order: a prompt of the person's, another source's message, or the start of a turn
+// of the main loop. A prompt typed into a running turn comes after that turn's start: its end is then
+// not auto mode's to act on, and a chain already under way stops before its next step (2026-11-17,
+// review: "Stop, don't implement yet" typed into the turn was followed by the switch and the order all
+// the same). A notification that comes in while a chain is under way stops it too: the turn it starts
+// may report what changes everything, and that turn's end would not be read while the chain runs.
 let folge = 0
 let personBei = 0
+let andereBei = 0
 let rundeBei = 0
 /** Asked before a step; true stops the chain. */
 type Halt = () => Promise<boolean>
@@ -890,13 +918,14 @@ export function autoNeu() {
 
 /**
  * Carries out auto mode's steps in order; each is the same action its button runs. `abbruch` is asked
- * before every step and before an order goes out: the person wrote, or switched auto mode off.
+ * before every step and before an order goes out: the person wrote, another message came in, or auto
+ * mode was switched off.
  */
 export async function autoAusfuehren(
   $: Dollar,
   plan: { schritte: AutoSchritt[]; wartet: AutoWartet },
   spr: Sprache = 'en',
-  abbruch?: () => Promise<'person' | 'aus' | null>,
+  abbruch?: () => Promise<'person' | 'runde' | 'aus' | null>,
 ) {
   const t = TEXTE[spr]
   if (plan.wartet) $.ui.toast(plan.wartet === 'frage' ? t.autoPause.frage : t.autoHalt.agenten)
@@ -1155,11 +1184,11 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if (vonPerson(e)) {
-      personBei = ++folge
-      // a typed /model or /compact is no prompt of the person's that would start auto mode's count over
-      if (!(e.command && LOKALE_BEFEHLE.has(e.command.name))) autoNeu()
-    }
+    const wer = eingriff(e)
+    if (wer === 'person') personBei = ++folge
+    else if (wer === 'andere') andereBei = ++folge
+    // a typed /model or /compact is no prompt of the person's that would start auto mode's count over
+    if (vonPerson(e) && !(e.command && LOKALE_BEFEHLE.has(e.command.name))) autoNeu()
     if (startetRelease(e.text)) await update($, releaseLaeuft, () => true).catch(() => undefined)
     // the person answered otherwise (or the switch's own order went out): the hint is spent
     if (!gehoertZumWechsel(e.command?.name)) await update($, modellwahl, () => null).catch(() => undefined)
@@ -1202,14 +1231,25 @@ export const register: Register = on => {
           if (plan.schritte.length > 0 || plan.wartet) {
             kette = plan.schritte.length > 0
             const stand = personBei
-            const abbruch = async () =>
-              personBei !== stand ? ('person' as const) : (await $.store.get(AUTO_KEY).then(w => (w as { an?: unknown } | undefined)?.an === true, () => true)) ? null : ('aus' as const)
+            const standAndere = andereBei
+            const abbruch = async () => {
+              if (personBei !== stand) return 'person' as const
+              if (andereBei !== standAndere) return 'runde' as const
+              const an = await $.store.get(AUTO_KEY).then(w => (w as { an?: unknown } | undefined)?.an === true, () => true)
+              return an ? null : ('aus' as const)
+            }
             // Held as a running step from now on, so no button starts beside it. Started by the clock,
             // not from this hook: a command is refused inside a hook the turn waits on, and a
-            // compaction while the turn still runs.
-            const nr = schrittBeginn()
+            // compaction while the turn still runs. The hold covers the wait alone and lapses by
+            // itself: a callback that never runs must not block the row. The chain holds its own step
+            // from its first line on.
+            const nr = schrittBeginn(AUTO_START_MS + 10_000)
             try {
-              $.clock.after(AUTO_START_MS, () => void autoAusfuehren($, plan, spr, abbruch).catch(() => undefined).finally(() => schrittEnde(nr)))
+              $.clock.after(AUTO_START_MS, () => {
+                const lauf = autoAusfuehren($, plan, spr, abbruch)
+                schrittEnde(nr)
+                void lauf.catch(() => undefined)
+              })
             } catch {
               schrittEnde(nr)
             }

@@ -10,6 +10,7 @@ import {
   eskaliert,
   offeneFrage,
   vonPerson,
+  eingriff,
   compactAnweisung,
   compactAus,
   gehtWeiter,
@@ -661,8 +662,21 @@ test('auto mode: an Open point that asks, or a question at the end, belongs to t
   expect(offeneFrage('Proceed? (y/n)')).toBe(true)
   expect(offeneFrage('Shall I push? Until then nothing goes out.')).toBe(true)
   expect(offeneFrage(`${REVIEW}\n${COMPACT}`)).toBe(false)
-  // a question further up, answered since, is none
-  expect(offeneFrage('Why did it fail?\n\nThe lock was never released.\n\nFixed and committed.\n\nThe tests are green.')).toBe(false)
+  // Review 2026-11-19: where the question stands is no measure. Each of these was read as "no question"
+  // while only the last two lines of prose counted, and auto mode compacted over it.
+  const mitHinweis = (text: string) => `Stage 4 is committed.\n\n${text}\n\n${COMPACT}`
+  expect(offeneFrage(mitHinweis('- **Open:** Soll die alte Spalte weg?'))).toBe(true)
+  expect(offeneFrage(mitHinweis('**Open**: Soll die alte Spalte weg?\nBis dahin bleibt sie.\nDer Trigger schreibt sie weiter.'))).toBe(true)
+  expect(offeneFrage(mitHinweis('Zwei Entscheidungen brauche ich von dir:\n1. Soll die alte Spalte weg?\n2. Soll der Trigger bleiben?'))).toBe(true)
+  expect(offeneFrage(mitHinweis('Welche Variante willst du?\n\n| Option | Folge |\n|---|---|\n| A | schnell |\n| **B (empfohlen)** | sicher |\n\nIch empfehle B.\nA spart nur eine Migration.'))).toBe(true)
+  expect(offeneFrage(mitHinweis('Soll ich die Migration auf Prod ausrollen?\nDev ist geprüft.\nDer Probelauf war sauber.'))).toBe(true)
+  expect(offeneFrage(mitHinweis('**Frage:** Darf der Mieter die Nummer sehen?\n\n**Ursache:** Die Spalte ist öffentlich.\nSie steht im Portal-View.'))).toBe(true)
+  expect(offeneFrage(mitHinweis('> Soll das so bleiben?'))).toBe(true)
+  expect(offeneFrage(mitHinweis('Er schreibt: «Soll das so bleiben?» Das entscheidest du.'))).toBe(true)
+  expect(offeneFrage(mitHinweis('| Punkt | Frage |\n|---|---|\n| Spalte | weg?|'))).toBe(true)
+  // the price of reading wide: a question the answer puts to itself holds a step back as well
+  expect(offeneFrage('Why did it fail?\n\nThe lock was never released.\n\nFixed and committed.\n\nThe tests are green.')).toBe(true)
+  expect(offeneFrage(mitHinweis('**Open:** device test on the iPhone pending.'))).toBe(false)
   // code is no question: optional chaining, a ternary, a query string, the /compact command
   expect(offeneFrage('Fixed: `a?.b` no longer throws, `x ? y : z` stays.')).toBe(false)
   expect(offeneFrage('See https://example.com/a?b=1 for the log.')).toBe(false)
@@ -731,6 +745,9 @@ test('auto mode: a hint the row merely kept from an earlier answer is not carrie
 test('auto mode: an escalation goes back up with an order; on the stronger model it stays with the person', () => {
   const eskalation = 'OPUS ESCALATION RECOMMENDED\n- Problem: the plan assumes a column that does not exist'
   expect(eskaliert(eskalation)).toBe(true)
+  // held back by a working subagent: said so, not passed over in silence
+  expect(autoSchritte(lage(eskalation, { vorher: VORHER, agentenLaufen: true }))).toEqual({ schritte: [], wartet: 'agenten' })
+  expect(autoSchritte(lage(eskalation, { agentenLaufen: true }))).toEqual({ schritte: [], wartet: null })
   expect(autoSchritte(lage(eskalation, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'eskalation'])
   expect(autoSchritte(lage(eskalation)).schritte).toEqual([])
 })
@@ -760,7 +777,7 @@ function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[] } 
     prompt: { submit: (a: { text: string }) => (schritte.push({ submit: a.text }), Promise.resolve({})) },
     state: {
       get: () => Promise.resolve({ value: undefined, version: 0 }),
-      set: (ref: { key: string }) => (geschrieben.push(ref.key), Promise.resolve({ ok: true })),
+      set: (ref: { key: string }) => (geschrieben.push(ref.key), Promise.resolve({ isSet: true, version: 1 })),
       update: (ref: { key: string }) => (geschrieben.push(ref.key), Promise.resolve()),
       read: () => Promise.resolve(null),
     },
@@ -785,7 +802,8 @@ test('auto mode: the steps run as their buttons do, in order', async () => {
   await autoAusfuehren(w.$, { schritte: [], wartet: 'frage' })
   await autoAusfuehren(w.$, { schritte: [], wartet: 'agenten' })
   expect(w.schritte).toEqual([])
-  expect(w.toasts).toEqual(['Auto waits: the answer asks you a question', 'Auto waits: a subagent is still at work'])
+  // a step held back for a subagent is not made up for later: the toast says what to do
+  expect(w.toasts).toEqual(['Auto waits: the answer asks you a question', 'Auto skips this step: a subagent is still at work. The button stays, press it afterwards'])
 })
 
 // Review 2026-11-17 (P3): the way up failed, and review and compaction ran on the weaker model.
@@ -917,4 +935,35 @@ test('auto mode: only the person\'s own prompt starts the count over', () => {
   expect(vonPerson({ origin: { kind: 'plugin' } })).toBe(false)
   expect(vonPerson({ origin: { kind: 'task-notification' } })).toBe(false)
   expect(vonPerson({ isMeta: true })).toBe(false)
+})
+
+// Review 2026-11-19: /cost typed during a chain stopped it; a notification's turn between the turn's
+// end and the chain was never read.
+test('auto mode: who steps in on a chain: the person, another message, never the panel itself or a look', () => {
+  expect(eingriff({ origin: { kind: 'composer' } })).toBe('person')
+  expect(eingriff({ origin: { kind: 'slack-ping' } })).toBe('person')
+  expect(eingriff({ origin: { kind: 'composer' }, command: { name: 'model' } })).toBe('person')
+  expect(eingriff({ origin: { kind: 'composer' }, command: { name: 'compact' } })).toBe('person')
+  expect(eingriff({ origin: { kind: 'composer' }, command: { name: 'code-review' } })).toBe('person')
+  expect(eingriff({ origin: { kind: 'composer' }, command: { name: 'cost' } })).toBe(null)
+  expect(eingriff({ origin: { kind: 'sdk' }, command: { name: 'context' } })).toBe(null)
+  expect(eingriff({ isMeta: true, origin: { kind: 'task-notification' } })).toBe('andere')
+  expect(eingriff({ origin: { kind: 'peer' } })).toBe('andere')
+  expect(eingriff({ origin: { kind: 'plugin', name: 'another-mod' } })).toBe('andere')
+  expect(eingriff({ origin: { kind: 'plugin', name: 'may-kit-panel' } })).toBe(null)
+  expect(eingriff({ origin: { kind: 'plugin', name: 'may-kit-panel' }, command: { name: 'model' } })).toBe(null)
+})
+
+// Review 2026-11-19: /model failed after the model from before was saved; "back" then led to where the
+// session already stood.
+test('a switch whose /model fails leaves nothing saved to go back to', async () => {
+  const a = autoAttrappe({ modellFehler: 'unknown model' })
+  await modellWechseln(a.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, VORHER)
+  expect(a.schritte).toEqual([{ command: 'model', args: 'sonnet' }])
+  expect(a.toasts).toEqual(['Model not switched: unknown model'])
+  // saved, then taken back
+  expect(a.geschrieben.filter(k => k === 'vorher')).toHaveLength(2)
+  const gut = autoAttrappe()
+  await modellWechseln(gut.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, VORHER)
+  expect(gut.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
 })
