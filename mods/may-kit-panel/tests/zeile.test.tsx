@@ -1,4 +1,5 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
 
 // Draws the button row on every surface. Guards against a render hook that
 // throws (2026-11-03: a local variable `h` shadowed the JSX factory).
@@ -420,47 +421,130 @@ test('the prompt line follows /effort and the live model, skips notifications an
 })
 
 // 2026-11-17, auto mode: the wiring from the button through the store to the turn's end. The store is
-// held in memory beneath the plugin, so the test never switches the machine's real auto mode.
-test('auto mode: off, an answer only highlights; switched on by its button, the review starts by itself', async ($, on) => {
-  const gesendet: string[] = []
+// held in memory beneath the plugin, so the test never switches the machine's real auto mode. The chain
+// starts by the clock a moment after the turn's end (a command is refused inside the hook the turn waits
+// on), so the tests move a clock of their own.
+const AUTO_ANTWORT = ['Stage done.', '```', 'REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Model / Effort: Opus / high', '- Commits: 3f2a1b9', '```'].join('\n')
+
+function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an: boolean) {
+  const vomPlugin: string[] = []
+  const toasts: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => {
-    gesendet.push(e.text)
+    if (e.origin?.kind === 'plugin') vomPlugin.push(e.text)
     return { text: e.text }
   })
-  on('ui.toast', () => ({ value: undefined }) as never)
+  on('ui.toast', (_, e) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined } as never
+  })
   on('agent.list', () => ({ value: [] }) as never)
-  const speicher = new Map<string, unknown>()
+  const speicher = new Map<string, unknown>(an ? [['auto', { an: true }]] : [])
   on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
   on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: undefined }) as never)
-  const antwort = ['Stage done.', '```', 'REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Model / Effort: Opus / high', '- Commits: 3f2a1b9', '```'].join('\n')
-  on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: AUTO_ANTWORT }] }) as never)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
+  const uhr = mock.clock(on)
+  const person = (text: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+  const beginn = (turnId: string) => $.turn.start({ text: 'go', turnId })
+  const ende = (turnId: string, mehr: Record<string, unknown> = {}) =>
+    $.turn.complete({ answer: AUTO_ANTWORT, reason: 'answer', durationMs: 1, isAborted: false, turnId, ...mehr } as never)
+  // past the start delay, and whatever the chain left running
+  const warten = async () => {
+    await uhr.advance(300)
+    await uhr.settle()
+  }
+  return { vomPlugin, toasts, speicher, person, beginn, ende, warten }
+}
+
+test('auto mode: off, an answer only highlights; switched on by its button, the review starts by itself', async ($, on) => {
+  const b = autoBuehne($, on, false)
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
 
-  const ende = { answer: antwort, reason: 'answer', durationMs: 1, isAborted: false } as const
-  await $.turn.complete({ ...ende, turnId: 't1' })
-  await new Promise(r => setTimeout(r, 30))
-  expect(gesendet).toEqual([])
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
 
   const aus = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect((await aus.find({ key: 'auto' }))?.props.variant).toBe('secondary')
   expect((await aus.find({ key: 'review' }))?.props.variant).toBe('primary')
   await aus.press({ key: 'auto' })
   await aus.unmount()
-  expect(speicher.get('auto')).toEqual({ an: true })
+  expect(b.speicher.get('auto')).toEqual({ an: true })
   const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect((await an.find({ key: 'auto' }))?.props.variant).toBe('primary')
   await an.unmount()
   // the press itself carries nothing out
-  expect(gesendet).toEqual([])
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
 
   // an interrupted turn is no answer
-  await $.turn.complete({ ...ende, reason: 'aborted', isAborted: true, turnId: 't2' })
-  await new Promise(r => setTimeout(r, 30))
-  expect(gesendet).toEqual([])
+  await b.beginn('t2')
+  await b.ende('t2', { reason: 'aborted', isAborted: true })
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
 
-  await $.turn.complete({ ...ende, turnId: 't3' })
-  await new Promise(r => setTimeout(r, 30))
-  expect(gesendet).toEqual([ORDER])
+  await b.beginn('t3')
+  await b.ende('t3')
+  // not from within the turn's own hook: the chain starts a moment later
+  expect(b.vomPlugin).toEqual([])
+  await b.warten()
+  expect(b.vomPlugin).toEqual([ORDER])
+})
+
+// Review 2026-11-17 (P1, P9): "Stop" typed into the turn was followed by the order all the same, and
+// "Auto off" was not read once a chain was under way.
+test('auto mode: a prompt of the person\'s into the turn or right after it, or Auto switched off, stops it', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  // typed into the running turn: that turn's end is not auto mode's
+  await b.person('go')
+  await b.beginn('t1')
+  await b.person('Stop, do not start the review yet')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
+
+  // typed right after the turn ended, before the chain started
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.person('wait')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('Auto stopped: you wrote yourself')
+
+  // Auto switched off (in this chat or another) before the chain started
+  await b.beginn('t3')
+  await b.ende('t3')
+  b.speicher.set('auto', { an: false })
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.join()).toContain('Auto stopped: switched off')
+
+  // nobody intervenes: the order goes out
+  b.speicher.set('auto', { an: true })
+  await b.beginn('t4')
+  await b.ende('t4')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([ORDER])
+})
+
+// Review 2026-11-17 (P5): a press while the chain ran started a second action beside it.
+test('auto mode: no button starts an action beside a running chain', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  await b.ende('t1')
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  for (const key of ['review', 'compact', 'modell'] as const) await zeile.press({ key })
+  await zeile.unmount()
+  expect(b.vomPlugin).toEqual([])
+  expect(b.toasts.filter(t => t.includes('A step is still running'))).toHaveLength(3)
+  await b.warten()
+  expect(b.vomPlugin).toEqual([ORDER])
 })

@@ -79,11 +79,12 @@ While a review, compaction or release runs, a spinner stands in for the button; 
 **Auto mode.** With "Auto" on, the panel acts on the hints of an answer by itself; the rules for Claude stay the same.
 
 - **Down:** a `**Next:**` hint runs its `/compact`, `/model` and `/effort` and sends the order to carry out the task.
-- **Up:** once the turn on the switched model has ended, the model and effort from before come back, ahead of review and compaction. An `OPUS ESCALATION RECOMMENDED` goes back up with an order to take it over.
+- **Up:** where a stage ends on the switched model (a review recommendation, a compact hint), the model and effort from before come back, ahead of review and compaction. A question in between or a plain result leaves the work where it is. An `OPUS ESCALATION RECOMMENDED` goes back up with an order to take it over.
 - **Review:** a `REVIEW RECOMMENDATION` with commits starts the review.
-- **Compact:** a compact hint compacts with its instructions and then sends the order to continue; not while a subagent still works.
-- **Yours:** plan approval, the release and the working mode are never automatic. An answer that asks you something (`**Open:**`, a closing question) holds the switch and the compaction back, and a toast says so.
-- **Bounds:** the same switch recommended twice in a row pauses it, and so do 30 orders without a prompt of your own.
+- **Compact:** a compact hint compacts with its instructions and then sends the order to continue.
+- **Yours:** plan approval, the release and the working mode are never automatic. An answer that asks you something (an `**Open:**` point with a question, a question at its end) holds the switch and the compaction back, and a toast says so; an `**Open:**` that only notes what is pending does not.
+- **You come first:** a prompt you type into the turn or while a step runs stops what auto mode was about to do, and so does switching "Auto" off; while a step runs, the other buttons wait.
+- **Bounds:** the same switch recommended twice in a row pauses it, and so do 30 orders without a prompt of your own. While a subagent still works, nothing is switched or compacted.
 
 The panel speaks the language of your `language` setting: German buttons, messages and orders for `german`, English for everything else. German orders are *"Review starten"*, *"Release nach production"* and *"Modus schnell"* / *"Modus sorgfältig"*; the older German markers (`**Weiter:**`, `REVIEW-EMPFEHLUNG`, `.claude/arbeitsmodus`) are still recognised.
 
