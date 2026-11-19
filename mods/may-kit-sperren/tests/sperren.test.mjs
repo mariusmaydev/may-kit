@@ -186,7 +186,7 @@ test("several sessions waiting for git: exactly one gets it when it is released"
     const d = repo();
     assert.equal(hook(d, "pre", "halter", "git commit --only a.ts -m x").status, 0);
     const wartende = ["s1", "s2", "s3", "s4", "s5"].map((sitzung) => {
-      const kind = spawn(process.execPath, [SKRIPT, "pre", "2"], { env: umgebung(d) });
+      const kind = spawn(process.execPath, [SKRIPT, "pre", "2"], { env: umgebung(d), timeout: KIND_MS });
       const code = new Promise((r) => kind.on("close", r));
       kind.stdin.end(ereignis(sitzung, "git commit --only b.ts -m y", `t-${sitzung}`));
       return code;
@@ -246,7 +246,7 @@ test("a foreign git command is waited for inside the hook, up to the given secon
   assert.equal(hook(d, "pre", "aaaa", "git commit --only a.ts -m x").status, 0);
 
   // released while the other session waits: its command goes through
-  const wartend = spawn(process.execPath, [SKRIPT, "pre", "8"], { env: umgebung(d) });
+  const wartend = spawn(process.execPath, [SKRIPT, "pre", "8"], { env: umgebung(d), timeout: KIND_MS });
   // listened for at once: a child that ends before a late listener would leave the test hanging for good
   const ende = new Promise((r) => wartend.on("close", r));
   let fehler = "";
@@ -296,8 +296,8 @@ test("a blocked call gives back only its own entry, not the lock of another runn
 test("the end of a turn leaves the lock of a subagent that runs on; the subagent's end clears its own", OPT, () => {
   const d = repo();
   const dbtest = { command: "npm run db:test" };
-  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "s1", agent_id: "ag1", tool_input: dbtest }).status, 0);
-  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t1", tool_input: dbtest }).status, 0); // denied afterwards: no post
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "s1", agent_id: "ag1", tool_input: dbtest }, "6", "agenten").status, 0);
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t1", tool_input: dbtest }, "6", "agenten").status, 0); // denied afterwards: no post
   assert.deepEqual(sperre(d, "dbtest").werkzeuge, ["s1", "t1"]);
   lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
   assert.deepEqual(sperre(d, "dbtest").werkzeuge, ["s1"]);
@@ -311,11 +311,19 @@ test("the end of a turn leaves the lock of a subagent that runs on; the subagent
   assert.equal(sperre(d, "dbtest"), null);
 
   // a subagent's call that ends normally releases as any other
-  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "s2", agent_id: "ag1", tool_input: dbtest }).status, 0);
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "s2", agent_id: "ag1", tool_input: dbtest }, "6", "agenten").status, 0);
   lauf(d, "post", { session_id: "aaaa", tool_use_id: "s2", agent_id: "ag1", tool_input: dbtest });
   assert.equal(sperre(d, "dbtest"), null);
   // without a subagent the turn's end clears as before
-  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t3", tool_input: dbtest }).status, 0);
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "t3", tool_input: dbtest }, "6", "agenten").status, 0);
+  lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
+  assert.equal(sperre(d, "dbtest"), null);
+
+  // Review 2026-11-19: a session started before SubagentStop was registered (its pre hook comes
+  // without the marker) has nobody to clear a subagent's leftover. There the turn's end clears all, as
+  // it always did; kept apart, a call denied inside a subagent would hold the area for 30 minutes.
+  assert.equal(lauf(d, "pre", { session_id: "aaaa", tool_use_id: "s3", agent_id: "ag1", tool_input: dbtest }, "45").status, 0);
+  assert.equal(sperre(d, "dbtest").agenten, undefined);
   lauf(d, "stop", { session_id: "aaaa", hook_event_name: "Stop" });
   assert.equal(sperre(d, "dbtest"), null);
 });
@@ -348,10 +356,16 @@ test("the session's own lock, unreadable for a moment, is read again instead of 
   mkdirSync(zustand, { recursive: true });
   const datei = join(zustand, "bereich-datenbank.json");
   writeFileSync(datei, "");
-  const kind = spawn(process.execPath, [SKRIPT, "pre"], { env: umgebung(d) });
+  const kind = spawn(process.execPath, [SKRIPT, "pre"], { env: umgebung(d), timeout: KIND_MS });
   const ende = new Promise((r) => kind.on("close", r));
   kind.stdin.end(ereignis("aaaa", "npx supabase db push", "t2"));
-  await new Promise((r) => setTimeout(r, 280));
+  // The hook writes the session's file first: once that is there, it reads the lock within the
+  // millisecond, finds it unreadable and looks again for 300 ms. The valid lock comes in between.
+  // (Waiting a fixed time from the start instead passed without the fix: the child had not read yet.)
+  const sitzungsdatei = join(zustand, "sitzung-aaaa.json");
+  for (let i = 0; i < 2000 && !existsSync(sitzungsdatei); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(existsSync(sitzungsdatei), true);
+  await new Promise((r) => setTimeout(r, 100));
   const jetzt = Date.now();
   writeFileSync(datei, JSON.stringify({ bereich: "datenbank", sitzung: "aaaa", grund: "x", werkzeuge: ["t1"], explizit: false, seit: jetzt, bis: jetzt + 30 * MIN }));
   assert.equal(await ende, 0);

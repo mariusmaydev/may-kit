@@ -34,8 +34,9 @@
  * machine) can only switch off more: first word "aus", or its own "ohne:" line.
  *
  * MODES (argv[2])
- *   pre [s] PreToolUse  Bash|PowerShell|mcp__supabase__deploy_edge_function — takes the locks or blocks (exit 2);
- *           s = seconds it may wait for a foreign git command, must stay below the hook's timeout
+ *   pre [s] [agenten]  PreToolUse  Bash|PowerShell|mcp__supabase__deploy_edge_function — takes the locks or
+ *           blocks (exit 2); s = seconds it may wait for a foreign git command, must stay below the hook's
+ *           timeout; "agenten" = SubagentStop is registered too, so a subagent's calls are kept apart
  *   post    PostToolUse/PostToolUseFailure, same matcher — releases the automatic locks of that call,
  *           renews the explicit ones, warns when a deploy bundled foreign uncommitted code
  *   datei   PostToolUse Edit|Write|NotebookEdit — records the edited file, warns about foreign changes in it
@@ -258,18 +259,23 @@ const besetzt = (b) => ({ bereich: b, sitzung: "", grund: "wird gerade genommen"
 /** The lock file of an area: null (none), the lock, or the stand-in "besetzt" while it is unreadable. */
 function sperrZustand(b) {
   const pfad = join(dir, sperrDatei(b));
+  let gelesen = false;
   for (let versuch = 0; ; versuch++) {
     try {
       const s = JSON.parse(readFileSync(pfad, "utf8"));
       if (s && typeof s === "object" && s.sitzung) return s;
-      break; // readable, but no lock: half-written
+      gelesen = true; // readable, but no lock: half-written
+      break;
     } catch (e) {
       if (e?.code === "ENOENT") return null;
-      if (e instanceof SyntaxError) break; // half-written
+      if (e instanceof SyntaxError) {
+        gelesen = true; // half-written
+        break;
+      }
       // Windows refuses the read while another process renames onto the file (EPERM, EBUSY). That
       // passes within milliseconds, whatever the file's age (a lock held for minutes is renewed this
-      // way): read again. Only a read that keeps failing (EACCES, a directory of that name) is
-      // judged by the age below, like a half-written file.
+      // way): read again. Only a read that keeps failing (EACCES, a directory of that name, a virus
+      // scanner holding the file) is judged by the age below.
       if (versuch >= 2) break;
       schlafen(40);
     }
@@ -281,6 +287,14 @@ function sperrZustand(b) {
     return e?.code === "ENOENT" ? null : besetzt(b); // gone in between, or not even its age is readable
   }
   if (alter <= UNLESBAR_MS) return besetzt(b);
+  // A file whose read fails for good is left alone: it may be a valid lock nobody can read at the
+  // moment, and deleting it would let a foreign session in beside its holder for good. It does not
+  // count as held (fail-open, see nehmen), and "alle-aufheben" removes it.
+  if (!gelesen) return null;
+  // Old and half-written: debris of a process that died while writing. Looked at once more before it
+  // goes: another process may have judged the same debris, removed it and taken the lock since.
+  const jetzt = lesen(sperrDatei(b));
+  if (jetzt && typeof jetzt === "object" && jetzt.sitzung) return jetzt;
   loeschen(sperrDatei(b));
   return null;
 }
@@ -305,6 +319,16 @@ function truemmer(b) {
 function loeschenWenn(b, gelesen) {
   const jetzt = lesen(sperrDatei(b));
   if (jetzt && JSON.stringify(jetzt) === JSON.stringify(gelesen)) loeschen(sperrDatei(b));
+}
+
+/**
+ * Writes a lock file back only if it still holds what was read. Another hook of the session may have
+ * ended the lock in between (written back, it would stand again with a call that is over), or a
+ * foreign session may have taken the area since (written back, two would hold it).
+ */
+function schreibenWenn(datei, gelesen, neu) {
+  const jetzt = lesen(datei);
+  if (jetzt && JSON.stringify(jetzt) === JSON.stringify(gelesen)) schreiben(datei, neu);
 }
 
 /** The tool calls of the holder that an automatic lock still covers (a lock from before knew one). */
@@ -448,7 +472,7 @@ function auslaufen(id, werkzeug, nur = null) {
     } else if (liste.includes(werkzeug)) {
       const rest = liste.filter((w) => w !== werkzeug);
       if (rest.length === 0) loeschen(f);
-      else schreiben(f, mitAufrufen(s, rest));
+      else schreibenWenn(f, s, mitAufrufen(s, rest));
     }
   }
 }
@@ -599,7 +623,11 @@ function pre(event, cfg) {
   const frist = beginn + wartezeit();
   const grund = text.replace(/\s+/g, " ").slice(0, 120);
   const werkzeug = event.tool_use_id || null;
-  const agent = event.agent_id || null;
+  // A subagent's call is kept apart only where its end will be reported: the argument "agenten" comes
+  // from the hooks.json that also registers SubagentStop. A session started before that (or served by
+  // a repo's fallback hook) has nobody to clear a subagent's leftover: there the turn's end clears all,
+  // as it always did. Otherwise a call denied inside a subagent would hold its area for 30 minutes.
+  const agent = process.argv[4] === "agenten" ? event.agent_id || null : null;
   for (const b of bereiche.filter((x) => !aus(cfg, x))) {
     let fremd = nehmen(b, id, grund, werkzeug, false, agent);
     // a foreign command of seconds: wait for it here, so the session never has to come back
@@ -737,7 +765,7 @@ function stop(event) {
     const rest = liste.filter((w) => (subagent ? agenten[w] !== event.agent_id : Boolean(agenten[w])));
     if (subagent && rest.length === liste.length) continue;
     if (rest.length === 0) loeschen(f);
-    else schreiben(f, mitAufrufen(s, rest));
+    else schreibenWenn(f, s, mitAufrufen(s, rest));
   }
 }
 
