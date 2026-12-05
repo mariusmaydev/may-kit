@@ -8,7 +8,7 @@ or copy the part below the line straight into the chat.
 
 ---
 
-You are setting up **may-kit**, an opinionated Claude Code configuration: global working rules (`CLAUDE.md`), the output style `Marius` and the mod `may-kit-panel` (buttons above the prompt: Model + Effort, ↺, Review, Compact, Live, ⚡, ?). Work through the steps in order, report a table `Step | Result` at the end, and ask only where it says "ask" below.
+You are setting up **may-kit**, an opinionated Claude Code configuration: global working rules (`CLAUDE.md`), the output style `Marius` and the mod `may-kit-panel` (buttons above the prompt: Model + Effort, ↺, Review, Compact, Auto, ⏸, Live, ⚡, ?). Work through the steps in order, report a table `Step | Result` at the end, and ask only where it says "ask" below.
 
 ## 1. Machine (once per machine)
 
@@ -18,7 +18,8 @@ You are setting up **may-kit**, an opinionated Claude Code configuration: global
    - `~/.claude/CLAUDE.md` and `~/.claude/output-styles` point into the repo.
    - `~/.claude/settings.json`: `"outputStyle": "Marius"`, `CLAUDE_CODE_PLUGIN_DIRS` names `…/may-kit/mods/may-kit-panel`, and no `hooks.Stop` entry names `model-line.mjs`.
    - `~/.claude/settings.json`: `"language"` holds the system language (e.g. `german`, `czech`), or is absent on an English system. Never overwrite a value the user set; to switch languages, only the user edits it.
-   - `claude plugin validate <repo>/mods/may-kit-panel` and `claude plugin test <repo>/mods/may-kit-panel` are green.
+   - `claude plugin validate <repo>/mods/may-kit-panel` and `claude plugin test <repo>/mods/may-kit-panel` are green. They need Claude Code 2.1.337 or later; if `claude --version` is older, report it and run them with the VS Code extension's own `claude` (Windows: `%USERPROFILE%\.vscode\extensionsnthropic.claude-code-<version>-win32-x64esources
+ative-binary\claude.exe`).
 4. **Note to the user:** The mod and the style take effect only in a **new** chat. Claude's answers and the panel follow the `language` setting: English by default, German buttons and orders for `german`.
 
 ## 2. Project (per workspace)
@@ -33,6 +34,8 @@ The buttons depend on the project:
 | ↺ | after a switch | restores the model and effort from before the first switch |
 | Review | always | sends "Start review" with the commits of the last REVIEW RECOMMENDATION (global `CLAUDE.md` §5) |
 | Compact | always | compacts with the instruction of the last `/compact` hint (§3a); right after such a hint it then sends the order to continue |
+| Auto | always | auto mode for this chat: after each answer the panel presses the due button itself (README, "Auto mode") |
+| ⏸ | always | pause for every chat on this machine: running turns secure their state and stop; "▶ Resume" lifts it (README, "Pause") |
 | Live | `scripts/merge.ps1` exists | sends "Release to production"; the project's `CLAUDE.md` has to describe what that means |
 | ⚡ | `.claude/working-mode` exists | sends "Mode fast" / "Mode careful"; grey = careful, yellow = fast |
 | ? | always | opens the explanations |

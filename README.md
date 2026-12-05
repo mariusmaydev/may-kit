@@ -68,7 +68,8 @@ A Claude Code mod that reads the last answer after every turn and highlights the
 | **↺** | after a switch | restores the model and effort from before the first switch |
 | **Review** | always; highlighted after a `REVIEW RECOMMENDATION` | sends *"Start review"* with the recommended commits; a subagent reviews, the session fixes |
 | **Compact** | always; highlighted after a compact hint | compacts with the instructions from the last `/compact` line; pressed right after a compact hint, it then sends the order to continue (not while a model switch is pending) |
-| **Auto** | always; highlighted = on | auto mode, for every chat on this machine: after each answer the panel presses the due button itself, see below |
+| **Auto** | always; highlighted = on | auto mode, for this chat only: after each answer the panel presses the due button itself, see below |
+| **⏸** | always; highlighted *▶ Resume* = paused | pause for **every chat on this machine**, e.g. before the internet goes: running turns secure their state and stop, see below; *▶ Resume* lifts it |
 | **Live** | if the repo has `scripts/merge.ps1` | sends *"Release to production"*; the project's `CLAUDE.md` defines what that means |
 | **⚡** | if the repo has `.claude/working-mode` | toggles careful mode and fast mode for all sessions |
 | **🏋** | if the repo has `.claude/hooks/sperren.mjs` | switches the session lock "schwerlast" (type check, full tests: one session at a time) off or on **for this machine only**, by writing the untracked `.claude/sperren.local` itself; highlighted = lock off |
@@ -76,15 +77,24 @@ A Claude Code mod that reads the last answer after every turn and highlights the
 
 While a review, compaction or release runs, a spinner stands in for the button; clicking it clears the indicator by hand.
 
-**Auto mode.** With "Auto" on, the panel acts on the hints of an answer by itself; the rules for Claude stay the same.
+**Auto mode.** With "Auto" on, the panel acts on the hints of an answer by itself; the rules for Claude stay the same. The switch belongs to the chat: a new chat starts with it off, a resumed or compacted one keeps it, `/clear` keeps it too.
 
 - **Down:** a `**Next:**` hint runs its `/compact`, `/model` and `/effort` and sends the order to carry out the task.
 - **Up:** where a stage ends on the switched model (a review recommendation, a compact hint), the model and effort from before come back, ahead of review and compaction. A question in between or a plain result leaves the work where it is. An `OPUS ESCALATION RECOMMENDED` goes back up with an order to take it over.
 - **Review:** a `REVIEW RECOMMENDATION` with commits starts the review.
 - **Compact:** a compact hint compacts with its instructions and then sends the order to continue.
-- **Yours:** plan approval, the release and the working mode are never automatic. An answer that asks you something holds the switch and the compaction back, and a toast says so. Any question mark that ends a sentence counts, wherever it stands (prose, list, table); a question the answer puts to itself therefore holds a step back too. An `**Open:**` that only notes what is pending does not.
+- **Yours:** plan approval, the release and the working mode are never automatic. An answer that asks you something holds the model switch back, and a toast says so; a compact hint still compacts, but no order to continue follows: the chat waits for your answer. Any question mark that ends a sentence counts, wherever it stands (prose, list, table); a question the answer puts to itself therefore holds a step back too. An `**Open:**` that only notes what is pending does not.
 - **You come first:** a prompt you type into the turn or while a step runs stops what auto mode was about to do, and so do `/model`, `/effort`, `/compact` typed by you, a notification that comes in meanwhile, and switching "Auto" off. While a step runs, the other buttons answer with a toast instead of starting a second one.
 - **Bounds:** the same switch recommended twice in a row pauses it, and so do 30 orders without a prompt of your own. While a subagent still works, the model is not switched and nothing is compacted (a review still starts, on the model that is running); such a step is skipped, not made up for later: the toast says so and the button stays.
+- **Why not:** when an answer carries a hint and auto mode does nothing, a toast says why (you wrote into the turn, a step still runs, the turn was interrupted or ended without text, the hint leads to no step). Each such turn's end is also logged in the panel's store on this machine, the last 50: `node tools/auto-analyse.cjs protokoll` prints them, `node tools/auto-analyse.cjs transkripte` reads what the transcripts show.
+
+**Pause.** "⏸" switches a pause for every chat on this machine, for when you have to break off or the internet is about to go. It is soft: nothing is cut off the way Escape does.
+
+- A running turn gets one order, after the tool calls under way: start nothing new, bring the change under way into a clean state, commit your own finished changes or note the state in the plan, and end with one line of state.
+- Subagents get their next tool calls refused and report back; a notification that comes in is told of the pause; no chain of auto mode starts.
+- A chat you write to during the pause is yours: it gets no order. A resting chat stays untouched.
+- *▶ Resume* lifts the pause. Only the chats it stopped carry on, and not one you wrote to meanwhile; a step of auto mode the pause held runs then.
+- Every chat reads the switch every 2 seconds. The pause order needs Claude Code 2.1.337 or later (the VS Code extension updates itself); older versions only hold auto mode and subagents.
 
 The panel speaks the language of your `language` setting: German buttons, messages and orders for `german`, English for everything else. German orders are *"Review starten"*, *"Release nach production"* and *"Modus schnell"* / *"Modus sorgfältig"*; the older German markers (`**Weiter:**`, `REVIEW-EMPFEHLUNG`, `.claude/arbeitsmodus`) are still recognised.
 
@@ -140,6 +150,7 @@ install.ps1               Windows installer
 set-user-settings.cjs     sets the settings keys, touches nothing else
 output-styles/marius.md   the output style
 mods/may-kit-panel/       the button panel (hooks/register.tsx, tests/)
+tools/auto-analyse.cjs    why auto mode acted or not: the panel's protocol, the transcripts
 ```
 
 ## Development
@@ -148,6 +159,9 @@ mods/may-kit-panel/       the button panel (hooks/register.tsx, tests/)
 claude plugin validate mods/may-kit-panel
 claude plugin test mods/may-kit-panel
 ```
+
+The panel uses `lasts` and `wait: false`, which came with Claude Code 2.1.337: an older `claude` on the PATH reports them as type errors and fails the auto mode tests. Run the checks with a current one (on Windows also `…\.vscode\extensionsnthropic.claude-code-<version>-win32-x64esources
+ative-binary\claude.exe`).
 
 Never commit credentials, tokens or token prefixes. Machine-specific things (paths, SSH hosts, logins) stay out of this repo; project rules belong in the project's own `CLAUDE.md`.
 
