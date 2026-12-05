@@ -345,6 +345,11 @@ export function modellKurz(modell: string): string {
   return m ? m[0].toUpperCase() + m.slice(1).toLowerCase() : modell
 }
 
+/** Up and down between models: Opus and Fable above Sonnet above Haiku, an unknown name lowest. */
+export function modellRang(modell: string): number {
+  return ({ Opus: 3, Fable: 3, Sonnet: 2, Haiku: 1 } as Record<string, number>)[modellKurz(modell)] ?? 0
+}
+
 /** The model switch of a "**Next:**" hint (CLAUDE.md §3; the former "**Weiter:**" counts too), or null when the answer has none. */
 export function modellAus(antwort: string): Modellwahl | null {
   const zeile = antwort.match(/\*\*(?:Weiter|Next):\*\*([^\n]*)/)?.[1]
@@ -360,7 +365,8 @@ export function modellAus(antwort: string): Modellwahl | null {
     compactBefehl,
     compactOffen: compactBefehl !== null,
     plan,
-    planung: /^[ \t]*Phase:\s*planning\b/im.test(antwort),
+    // only the hint's own block, and only the marker alone on its line ("Phase: planning done" is prose)
+    planung: /^[ \t]*Phase:[ \t]*planning[ \t]*$/im.test(antwort.slice(antwort.search(/\*\*(?:Weiter|Next):\*\*/))),
   }
 }
 
@@ -375,7 +381,7 @@ export const umsetzBefehl = (w: Modellwahl, sprache: Sprache = 'en') =>
 export function wahlNachAntwort(alt: Modellwahl | null, antwort: string): Modellwahl | null {
   const neu = modellAus(antwort)
   if (!neu) return alt
-  if (alt && alt.modell === neu.modell && alt.effort === neu.effort && alt.compactBefehl === neu.compactBefehl && alt.plan === neu.plan && alt.planung === neu.planung) return alt
+  if (alt && alt.modell === neu.modell && alt.effort === neu.effort && alt.compactBefehl === neu.compactBefehl && alt.plan === neu.plan && !!alt.planung === neu.planung) return alt
   return neu
 }
 
@@ -487,7 +493,7 @@ export function nachAntwort(alt: Hinweis | null, antwort: string, agentenLaufen 
 // With auto mode on, the panel acts on the hint itself instead of highlighting a button. What the
 // person decides stays with the person: plan approval, a question in the answer, the release.
 
-const HINWEISZEILE = /^\*\*(?:Compact now|Jetzt komprimieren|Next|Weiter|Model|Modell):\*\*|^Plan:|^Phase:/
+const HINWEISZEILE = /^\*\*(?:Compact now|Jetzt komprimieren|Next|Weiter|Model|Modell):\*\*|^Plan:|^Phase:[ \t]*planning[ \t]*$/
 // a question mark that ends a sentence: behind it a blank, a closing mark or the line's end ("?.", "?x=1" are code)
 const FRAGT = /\?(?=[\s"'“”’«»‹›)\]*_|<]|$)/
 const ohneCode = (z: string) => z.replace(/`[^`]*`/g, '')
@@ -838,8 +844,10 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
     if (wahl.compactOffen && !(await verdichten($, wahl.compactBefehl, spr))) return
     // no order point: /model and /effort need no network, so a pause lets them run and holds the order
     if (await halt?.(false)) return
-    // saved only now: a switch that stopped before /model leaves nothing to go back from
-    const gemerkt = await vorherMerken($, vorWechsel)
+    // saved only now: a switch that stopped before /model leaves nothing to go back from. And only on a
+    // switch that does not go up: auto mode goes "back up" to it where a stage ends, and from a switch up
+    // (Sonnet → Opus for a planning) that would lead down
+    const gemerkt = vorWechsel && modellRang(wahl.modell) <= modellRang(vorWechsel.modell) ? await vorherMerken($, vorWechsel) : false
     try {
       await $.command.run({ command: 'model', args: wahl.modell })
     } catch (err) {
@@ -848,11 +856,11 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
       throw err
     }
     zuletzt = nachBefehl(zuletzt ?? vorWechsel, 'model', wahl.modell)
-    // back on the model from before the first switch (Sonnet → Opus for a planning): "↺" would have
-    // nothing to restore, and the next switch down saves the state from here (Opus xhigh, not Opus high)
+    // back up to (or above) the model saved before the first switch: "↺" would have nothing to restore,
+    // and the next switch down saves the state from here (Opus xhigh, not Opus high)
     if (!gemerkt) {
-      const v = await read($, vorher).catch(() => null)
-      if (v && modellKurz(v.modell) === modellKurz(wahl.modell)) await update($, vorher, () => null).catch(() => undefined)
+      const bisAuf = (v: Vorher | null) => v !== null && modellRang(wahl.modell) >= modellRang(v.modell)
+      if (bisAuf(await read($, vorher).catch(() => null))) await update($, vorher, v => (bisAuf(v) ? null : v)).catch(() => undefined)
     }
     const befehle = await $.command.list().catch(() => [])
     if (befehle.some(c => c.name === 'effort')) {
@@ -916,13 +924,15 @@ async function laufendLesen($: Dollar): Promise<Vorher | null> {
  * Claude stop with "**Next:**" for nothing. Since 2026-11-11 it also reminds of the compaction hint at a
  * cut point (§3a), which a review recommendation used to block for good. Since 2026-11-17 it names the order
  * "choose, then compare": "Same model → carry on" as the first words read as "stay where you are", and a
- * switch to Sonnet was hardly ever recommended. About 70 tokens, behind the prompt: no extra request, the
+ * switch to Sonnet was hardly ever recommended. About 110 tokens, behind the prompt: no extra request, the
  * prompt cache stays. Since 2026-12-05 it names the planning and both directions: it spoke only of
- * Opus → Sonnet, and a session switched down planned the next task on Sonnet.
+ * Opus → Sonnet, and a session switched down planned the next task on Sonnet. It also says that the panel's
+ * own order has settled the choice: it carries this line too, and without that two models could hand the
+ * phase back and forth.
  */
 export function kontextZeile(aktuell: Vorher | null): string {
   const lauf = aktuell ? `running ${modellKurz(aktuell.modell)}${aktuell.effort ? ` ${aktuell.effort}` : ''}. ` : ''
-  return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
+  return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel's order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
 }
 
 /** What the session runs on now: the last request's, else /model and the effort setting; null if unreadable. */

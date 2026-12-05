@@ -387,7 +387,7 @@ test('a prompt goes out with the line naming model and effort beside it', async 
   await $.prompt.submit({ text: 'Fix the bug', wait: false, origin: { kind: 'composer' } })
   expect(gesehen.at(-1)?.text).toBe('Fix the bug')
   expect(gesehen.at(-1)?.context?.at(-1)).toBe(
-    'may-kit: running Opus high. A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.',
+    'may-kit: running Opus high. A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel\'s order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.',
   )
 })
 

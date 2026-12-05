@@ -65,9 +65,10 @@ Sparingly. A link with a line number only when it proves something or the user s
 
 **The markers are fixed.** They stay verbatim in every answer language, because the `may-kit-panel` mod reads exactly them: `**Model:**`, `**Next:**`, `**Compact now:**`, `Plan:`, `Phase: planning`, `/model` → …, `REVIEW RECOMMENDATION` with its field names, and the table headers `| Finding | Result |`. Translate everything around them, never the markers.
 
-**The model stays** — before every implementation as the first line, then the work goes on (CLAUDE.md §3):
+**The model stays** — before every implementation and before the planning of a new task as the first line, then the work goes on (CLAUDE.md §2, §3):
 
 > **Model:** Opus xhigh fits, because the cause is not yet evidenced.
+> **Model:** Opus xhigh fits for planning, because the architecture is still open.
 
 This line is not a preamble and is not covered by "Leave out". It is also the right line when the recommended model is already selected, even if only the effort differs: then no `**Next:**`, no waiting — the work goes on in the same answer.
 

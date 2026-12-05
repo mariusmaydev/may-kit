@@ -25,6 +25,7 @@ import {
   updateFaellig,
   UPDATE_ABSTAND_MS,
   modellWechseln,
+  modellRang,
   modusAus,
   modusBefehl,
   nachAntwort,
@@ -332,8 +333,10 @@ const PLANUNG = '**Next:** `/model` → Opus, Effort xhigh. The architecture is 
 test('a Next hint before a planning says so; Fable is read as a model', async () => {
   expect(modellAus(PLANUNG)).toEqual({ modell: 'opus', effort: 'xhigh', compactBefehl: null, compactOffen: false, plan: null, planung: true })
   expect(modellAus('**Next:** `/model` → Opus, Effort xhigh. Open.\n  phase:  Planning')?.planung).toBe(true)
-  // the word in running prose is no marker
+  // the word in running prose is no marker, nor a status line, nor a line before the hint
   expect(modellAus('**Next:** `/model` → Opus, Effort xhigh. Next phase: planning the rollout.')?.planung).toBe(false)
+  expect(modellAus('**Next:** `/model` → Opus, Effort xhigh. Open.\nPhase: planning done')?.planung).toBe(false)
+  expect(modellAus('Phase: planning\n\n**Next:** `/model` → Sonnet, Effort high. The plan stands.')?.planung).toBe(false)
   expect(modellAus('**Next:** `/model` → Fable, Effort high. Open.')?.modell).toBe('fable')
   const wahl = modellAus(PLANUNG)!
   expect(umsetzBefehl(wahl)).toBe('Plan the task (now Opus xhigh).')
@@ -343,6 +346,10 @@ test('a Next hint before a planning says so; Fable is read as a model', async ()
   const umsetzend = { ...wahl, planung: false }
   expect(wahlNachAntwort(umsetzend, PLANUNG)).toEqual(wahl)
   expect(wahlNachAntwort(wahl, PLANUNG)).toBe(wahl)
+  // a switch stored by 0.6.0 has no planung: the same hint read again keeps it (its compaction ran)
+  const alt060 = { ...modellAus(WEITER)!, compactOffen: false } as Partial<typeof wahl>
+  delete alt060.planung
+  expect(wahlNachAntwort(alt060 as typeof wahl, WEITER)).toBe(alt060)
 })
 
 test('the former Weiter hint is read the same way', async () => {
@@ -456,7 +463,7 @@ test('the override file: the button switches only schwerlast', () => {
 
 // 2026-11-08: the line beside each prompt names model and effort, so Claude can tell "stays" from a switch.
 test('the prompt line names the running model and effort, or only the rule', () => {
-  const regel = 'A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.'
+  const regel = 'A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). The panel\'s order "… (now <model> <effort>)." has settled the choice for its phase. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.'
   expect(kontextZeile({ modell: 'claude-opus-5-5', effort: 'high' })).toBe(`may-kit: running Opus high. ${regel}`)
   expect(kontextZeile({ modell: 'sonnet', effort: null })).toBe(`may-kit: running Sonnet. ${regel}`)
   expect(kontextZeile(null)).toBe(`may-kit: ${regel}`)
@@ -721,6 +728,8 @@ test('auto mode: a Next hint is carried out, unless the answer asks the person s
   expect(autoSchritte(lage(PLANUNG))).toEqual({ schritte: [{ art: 'modell', wahl: modellAus(PLANUNG) }], wartet: null })
   expect(autoSchritte(lage(`Do you mean the web app or the panel?\n\n${PLANUNG}`))).toEqual({ schritte: [], wartet: 'frage' })
   expect(offeneFrage(PLANUNG)).toBe(false)
+  // only the marker line is hidden from the question check: another "Phase:" line is prose
+  expect(offeneFrage(`Phase: shall we split the migration?\n\n${PLANUNG}`)).toBe(true)
 })
 
 // Review 2026-11-17 (P4): every turn's end on the switched model went back up, the next answer down
@@ -815,15 +824,20 @@ function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[]; v
     },
     prompt: { submit: (a: { text: string }) => (schritte.push({ submit: a.text }), Promise.resolve({})) },
     state: {
+      // read and update of 'claude-code' arrive here as get, and get then set
       get: (ref: { key: string }) => Promise.resolve({ value: ref.key === 'vorher' ? opts.vorher : undefined, version: 0 }),
-      set: (ref: { key: string }) => (geschrieben.push(ref.key), Promise.resolve({ isSet: true, version: 1 })),
+      set: (ref: { key: string }, wert?: unknown) => {
+        geschrieben.push(ref.key)
+        if (ref.key === 'vorher') opts.vorher = wert
+        return Promise.resolve({ isSet: true, version: 1 })
+      },
       update: (ref: { key: string }) => (geschrieben.push(ref.key), Promise.resolve()),
       read: () => Promise.resolve(null),
     },
     clock: { sleep: (ms: number) => (schritte.push({ sleep: ms }), Promise.resolve()) },
     ui: { toast: (t: string) => void toasts.push(t) },
   }
-  return { $: $ as unknown as Parameters<typeof modellWechseln>[0], schritte, toasts, geschrieben }
+  return { $: $ as unknown as Parameters<typeof modellWechseln>[0], schritte, toasts, geschrieben, vorher: () => opts.vorher ?? null }
 }
 
 test('auto mode: the steps run as their buttons do, in order', async () => {
@@ -1046,19 +1060,37 @@ test('the turn\'s own answer: without falling back to an earlier turn', () => {
 // 2026-12-05: Sonnet high → Opus xhigh for a planning leads back to the model from before the first
 // switch. "↺" then has nothing to restore, and the next switch down saves Opus xhigh, not Opus high.
 test('a switch back to the model from before forgets it; a further switch down keeps it', async () => {
-  const hoch = autoAttrappe({ vorher: { modell: 'claude-opus-5-5', effort: 'high' } })
+  const opusHigh = { modell: 'claude-opus-5-5', effort: 'high' }
+  const hoch = autoAttrappe({ vorher: opusHigh })
   await modellWechseln(hoch.$, modellAus(PLANUNG)!, undefined, { modell: 'sonnet', effort: 'high' })
   expect(hoch.schritte).toEqual([{ command: 'model', args: 'opus' }, { command: 'effort', args: 'xhigh' }, { submit: 'Plan the task (now Opus xhigh).' }])
-  // nothing saved on top of it, then cleared
-  expect(hoch.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
-  const runter = autoAttrappe({ vorher: { modell: 'claude-opus-5-5', effort: 'high' } })
-  await modellWechseln(runter.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, { modell: 'sonnet', effort: 'high' })
+  expect(hoch.vorher()).toBe(null)
+  // up to Fable ranks as Opus: forgotten too
+  const fable = autoAttrappe({ vorher: opusHigh })
+  await modellWechseln(fable.$, { ...modellAus(PLANUNG)!, modell: 'fable' }, undefined, { modell: 'sonnet', effort: 'high' })
+  expect(fable.vorher()).toBe(null)
+  // Sonnet high → Sonnet medium: "back" still means Opus high
+  const runter = autoAttrappe({ vorher: opusHigh })
+  await modellWechseln(runter.$, { ...modellAus(WEITER)!, compactOffen: false, effort: 'medium' }, undefined, { modell: 'sonnet', effort: 'high' })
+  expect(runter.vorher()).toEqual(opusHigh)
   expect(runter.geschrieben.filter(k => k === 'vorher')).toHaveLength(0)
-  // the first switch saves what ran before, also when that is the model it switches to (effort only)
+  // the first switch saves what ran before, also when only the effort changes, and does not clear it again
   const erst = autoAttrappe()
-  await modellWechseln(erst.$, modellAus(PLANUNG)!, undefined, { modell: 'claude-opus-5-5', effort: 'high' })
-  // saved, not cleared
-  expect(erst.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
+  await modellWechseln(erst.$, modellAus(PLANUNG)!, undefined, opusHigh)
+  expect(erst.vorher()).toEqual(opusHigh)
+})
+
+// Review ff09c6b: a first switch up saved the weaker model, and auto mode went "back up" to it, i.e. down,
+// at every stage end that followed.
+test('a first switch up saves nothing: there is no way back down', async () => {
+  const a = autoAttrappe()
+  await modellWechseln(a.$, modellAus(PLANUNG)!, undefined, { modell: 'claude-sonnet-5-5', effort: 'high' })
+  expect(a.schritte.at(-1)).toEqual({ submit: 'Plan the task (now Opus xhigh).' })
+  expect(a.vorher()).toBe(null)
+  expect(a.geschrieben.filter(k => k === 'vorher')).toHaveLength(0)
+  expect(modellRang('claude-opus-5-5')).toBeGreaterThan(modellRang('sonnet'))
+  expect(modellRang('fable')).toBe(modellRang('opus'))
+  expect(modellRang('sonnet')).toBeGreaterThan(modellRang('claude-haiku-5-5'))
 })
 
 test('a switch whose /model fails leaves nothing saved to go back to', async () => {
