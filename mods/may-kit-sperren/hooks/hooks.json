@@ -4,7 +4,7 @@
     "PreToolUse": [
       {
         "matcher": "Bash|PowerShell|mcp__supabase__deploy_edge_function",
-        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/sperren.mjs\" pre", "timeout": 10 }]
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/sperren.mjs\" pre 45 agenten", "timeout": 60 }]
       }
     ],
     "PostToolUse": [
@@ -27,6 +27,9 @@
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/sperren.mjs\" prompt", "timeout": 10 }] }
     ],
     "Stop": [
+      { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/sperren.mjs\" stop", "timeout": 10 }] }
+    ],
+    "SubagentStop": [
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/sperren.mjs\" stop", "timeout": 10 }] }
     ],
     "SessionEnd": [
