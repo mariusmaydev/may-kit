@@ -37,10 +37,14 @@ const releaseLaeuft = atom({ plugin: 'may-kit-panel', key: 'releaseLaeuft' } as 
 const hilfe = atom({ plugin: 'may-kit-panel', key: 'hilfe' } as const, false)
 // The language of the panel's texts and orders, read from the `language` setting.
 const sprache = atom({ plugin: 'may-kit-panel', key: 'sprache' } as const, 'en')
-// Auto mode (2026-11-17): after each turn the panel presses its own buttons. The switch lives in the
-// store under AUTO_KEY, so it holds for every chat on this machine; this atom is its copy for the row.
+// Auto mode (2026-11-17): after each turn the panel presses its own buttons. Since 2026-12-05 per chat
+// (the person: "pro Session, nicht overall"): written with `lasts`, so a resume and a compaction keep it,
+// a new chat starts with it off. The store key "auto" of the machine-wide switch before is read no more.
 const auto = atom({ plugin: 'may-kit-panel', key: 'auto' } as const, false)
-const AUTO_KEY = 'auto'
+// Pause (2026-12-05): one switch for every chat on this machine, in the store under PAUSE_KEY; this
+// atom is its copy for the row.
+const pause = atom({ plugin: 'may-kit-panel', key: 'pause' } as const, false)
+const PAUSE_KEY = 'pause'
 
 type Dollar = CoreEngineInterface
 
@@ -128,14 +132,24 @@ const DE = {
   },
   hilfeUpdate: 'Updates: Das Panel prüft einmal am Tag auf GitHub und installiert neue Versionen selbst. Neue Chats nutzen sie.',
   auto: 'Auto',
-  autoAn: 'Automodus an (alle Chats auf diesem Rechner)',
-  autoAus: 'Automodus aus',
+  autoAn: 'Automodus an (dieser Chat)',
+  autoAus: 'Automodus aus (dieser Chat)',
   autoNichtGeschrieben: (g: string) => `Automodus nicht umgestellt: ${g}`,
   autoSchritt: {
     modell: (name: string) => `Auto: wechsle auf ${name}`,
     review: 'Auto: starte das Review',
     compact: 'Auto: komprimiere',
+    compactWartet: 'Auto: komprimiere, danach wartet der Chat auf deine Antwort',
     eskalation: 'Auto: Eskalation geht ans stärkere Modell',
+  },
+  autoNicht: (g: string) => `Auto handelt nicht: ${g}`,
+  autoGrund: {
+    person: 'du hast in die Runde geschrieben',
+    schritt: 'ein eigener Schritt läuft noch',
+    sperre: 'ein Knopfdruck wird noch übergeben',
+    abbruch: 'die Runde endete nicht mit einer Antwort (abgebrochen oder Fehler)',
+    leer: 'die Runde endete ohne Schlusstext',
+    nichts: 'zu diesem Hinweis gibt es keinen Schritt (Review ohne Commits oder schon gestartet)',
   },
   autoPause: {
     frage: 'Auto wartet: Die Antwort stellt dir eine Frage',
@@ -147,14 +161,29 @@ const DE = {
     person: 'Auto angehalten: Du hast selbst geschrieben',
     runde: 'Auto angehalten: Eine Nachricht kam dazwischen',
     aus: 'Auto angehalten: ausgeschaltet',
+    pause: 'Auto angehalten: Pause',
     review: 'Auto: Dieses Review wurde schon gestartet',
   },
   schrittLaeuftNoch: 'Ein Schritt läuft noch, danach nochmal',
   eskalation: (modell: string) => `Eskalation übernehmen: Problem prüfen und neu entscheiden (jetzt ${modell}).`,
   tippAutoAn:
-    'Automodus an, für alle Chats auf diesem Rechner: Modellwechsel (runter und wieder hoch), Review und Komprimieren laufen nach jeder Antwort von selbst. Bei einer Frage an dich wartet er. Klick schaltet aus.',
+    'Automodus an, nur in diesem Chat: Modellwechsel (runter und wieder hoch), Review und Komprimieren laufen nach jeder Antwort von selbst. Fragt die Antwort dich etwas, wartet der Modellwechsel; komprimiert wird trotzdem, danach wartet der Chat auf dich. Klick schaltet aus.',
   tippAutoAus:
-    'Automodus aus. Klick schaltet ein: Dann laufen Modellwechsel (runter und wieder hoch), Review und Komprimieren nach jeder Antwort von selbst, in allen Chats auf diesem Rechner.',
+    'Automodus aus. Klick schaltet ihn für diesen Chat ein: Dann laufen Modellwechsel (runter und wieder hoch), Review und Komprimieren nach jeder Antwort von selbst.',
+  pauseWeiterLabel: '▶ Weiter',
+  pauseBefehl:
+    'Pause: Ich muss unterbrechen, gleich ist vielleicht das Internet weg. Beginne keinen neuen Schritt. Bring nur die angefangene Änderung in einen sauberen Zustand, committe deine fertigen eigenen Änderungen (`git commit --only`) oder notiere den Stand im Plan, und beende die Runde mit einer Zeile Stand.',
+  pauseZeile: 'may-kit: PAUSE ist an. Beginne nichts Neues; sichere höchstens den Stand und beende die Runde mit einer Zeile Stand.',
+  pauseAgent: 'may-kit: PAUSE. Keine weiteren Werkzeugaufrufe; melde knapp, was fertig und was offen ist, und beende dich.',
+  pauseFortsetzen: 'Pause vorbei. Mach da weiter, wo du aufgehört hast.',
+  pauseAnToast: 'Pause für alle Chats: laufende Runden kommen zum Halt',
+  pauseAusToast: 'Pause aufgehoben',
+  pauseWeiter: 'Pause vorbei: dieser Chat macht weiter',
+  pauseNichtGeschrieben: (g: string) => `Pause nicht umgestellt: ${g}`,
+  tippPauseAn:
+    'Pause an, für alle Chats auf diesem Rechner: Laufende Runden sichern ihren Stand und halten an, Subagenten hören auf, Auto ruht. Klick hebt die Pause auf; nur die angehaltenen Chats machen dann weiter.',
+  tippPauseAus:
+    'Pause für alle Chats auf diesem Rechner, etwa bevor das Internet weg ist: Jede laufende Runde sichert ihren Stand und hält am nächsten sicheren Punkt an. Nichts wird hart abgebrochen.',
 }
 
 const EN: typeof DE = {
@@ -229,14 +258,24 @@ const EN: typeof DE = {
   },
   hilfeUpdate: 'Updates: once a day the panel checks GitHub and installs new versions by itself. New chats use them.',
   auto: 'Auto',
-  autoAn: 'Auto mode on (every chat on this machine)',
-  autoAus: 'Auto mode off',
+  autoAn: 'Auto mode on (this chat)',
+  autoAus: 'Auto mode off (this chat)',
   autoNichtGeschrieben: (g: string) => `Auto mode not switched: ${g}`,
   autoSchritt: {
     modell: (name: string) => `Auto: switching to ${name}`,
     review: 'Auto: starting the review',
     compact: 'Auto: compacting',
+    compactWartet: 'Auto: compacting, then the chat waits for your answer',
     eskalation: 'Auto: the escalation goes to the stronger model',
+  },
+  autoNicht: (g: string) => `Auto does not act: ${g}`,
+  autoGrund: {
+    person: 'you wrote into the turn',
+    schritt: 'a step of its own is still running',
+    sperre: 'a button press is still handing over',
+    abbruch: 'the turn did not end with an answer (interrupted or an error)',
+    leer: 'the turn ended without closing text',
+    nichts: 'this hint leads to no step (review without commits, or already started)',
   },
   autoPause: {
     frage: 'Auto waits: the answer asks you a question',
@@ -248,14 +287,29 @@ const EN: typeof DE = {
     person: 'Auto stopped: you wrote yourself',
     runde: 'Auto stopped: a message came in between',
     aus: 'Auto stopped: switched off',
+    pause: 'Auto stopped: pause',
     review: 'Auto: this review was already started',
   },
   schrittLaeuftNoch: 'A step is still running, try again afterwards',
   eskalation: (modell: string) => `Take over the escalation: check the problem and decide anew (now ${modell}).`,
   tippAutoAn:
-    'Auto mode on, for every chat on this machine: model switches (down and back up), review and compaction run by themselves after each answer. It waits when the answer asks you a question. Click switches it off.',
+    'Auto mode on, in this chat only: model switches (down and back up), review and compaction run by themselves after each answer. When the answer asks you something, the switch waits; compaction still runs, and the chat then waits for you. Click switches it off.',
   tippAutoAus:
-    'Auto mode off. Click switches it on: model switches (down and back up), review and compaction then run by themselves after each answer, in every chat on this machine.',
+    'Auto mode off. Click switches it on for this chat: model switches (down and back up), review and compaction then run by themselves after each answer.',
+  pauseWeiterLabel: '▶ Resume',
+  pauseBefehl:
+    'Pause: I have to break off, the internet may be gone shortly. Start no new step. Only bring the change under way into a clean state, commit your own finished changes (`git commit --only`) or note the state in the plan, and end the turn with one line of state.',
+  pauseZeile: 'may-kit: PAUSE is on. Start nothing new; at most secure the state and end the turn with one line of state.',
+  pauseAgent: 'may-kit: PAUSE. No further tool calls; report briefly what is done and what is open, and finish.',
+  pauseFortsetzen: 'Pause over. Carry on where you left off.',
+  pauseAnToast: 'Pause for every chat: running turns come to a halt',
+  pauseAusToast: 'Pause lifted',
+  pauseWeiter: 'Pause over: this chat carries on',
+  pauseNichtGeschrieben: (g: string) => `Pause not switched: ${g}`,
+  tippPauseAn:
+    'Pause on, for every chat on this machine: running turns secure their state and stop, subagents finish, auto mode rests. Click lifts the pause; only the chats it stopped then carry on.',
+  tippPauseAus:
+    'Pause for every chat on this machine, e.g. before the internet goes: each running turn secures its state and stops at the next safe point. Nothing is cut off hard.',
 }
 
 const TEXTE: Record<Sprache, typeof DE> = { de: DE, en: EN }
@@ -489,7 +543,10 @@ export type AutoWartet = null | 'frage' | 'agenten'
  * (a review recommendation, a compact hint, an escalation), ahead of review and compaction (§3a: the
  * stronger model writes the summary). Not at any other turn's end: a question in between or a wait for
  * a run in the background would take the work up, and the next answer down again, compacting each time.
- * A question stops the switch and the compaction, not the review and not the way back up.
+ * A question stops the switch (plan approval is the person's), not the review and not the way back up.
+ * Since 2026-12-05 it no longer stops the compaction, only the order to go on after it: §3a lets a
+ * question and the compact hint stand together, and what the review of 2026-11-19 feared was the order
+ * "go on" over the person's head. The chat then waits for the answer, on a compacted context.
  */
 export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: AutoWartet } {
   const frage = offeneFrage(l.antwort) || (l.schluss !== undefined && offeneFrage(l.schluss))
@@ -522,10 +579,41 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
   }
   if (compact !== null) {
     if (l.agentenLaufen) return { schritte, wartet: 'agenten' }
-    if (frage) return { schritte, wartet: 'frage' }
-    schritte.push({ art: 'compact', befehl: compact, weiter: true })
+    schritte.push({ art: 'compact', befehl: compact, weiter: !frage })
   }
   return { schritte, wartet: null }
+}
+
+/** The kind of hint auto mode acts on that an answer carries, or null: what the protocol records. */
+export type HinweisArt = 'review' | 'compact' | 'next' | 'eskalation'
+
+export function hinweisArt(antwort: string): HinweisArt | null {
+  if (eskaliert(antwort)) return 'eskalation'
+  if (modellAus(antwort)) return 'next'
+  if (/REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG/.test(antwort) && /(?:Opus review recommended|Opus-Review empfohlen):\s*(?:Yes|Ja)/i.test(antwort)) return 'review'
+  if (/Compact now|Jetzt komprimieren/.test(antwort)) return 'compact'
+  return null
+}
+
+/**
+ * Why auto mode did or did not act at a turn's end that carried a hint (2026-12-05: "it does not always
+ * take hold", on the laptop, cause not evidenced). `ok`: a chain started; `frage`, `agenten`: a step held
+ * back, with its toast; `pause`: the pause holds it; the rest used to pass in silence.
+ */
+export type AutoGrund = 'ok' | 'frage' | 'agenten' | 'pause' | 'person' | 'schritt' | 'sperre' | 'abbruch' | 'leer' | 'nichts'
+
+/** The reasons that passed without a word before 2026-12-05: now they get a toast. */
+type StillerGrund = keyof typeof DE.autoGrund
+const istStill = (g: AutoGrund): g is StillerGrund => Object.prototype.hasOwnProperty.call(DE.autoGrund, g)
+
+export type AutoEintrag = { at: number; sitzung: string; art: HinweisArt; grund: AutoGrund; version: string }
+const PROTOKOLL_KEY = 'autoProtokoll'
+export const PROTOKOLL_MAX = 50
+
+/** The protocol with one entry more, the oldest dropped past PROTOKOLL_MAX; anything unreadable starts it over. */
+export function protokollNeu(alt: unknown, eintrag: AutoEintrag): AutoEintrag[] {
+  const liste = Array.isArray(alt) ? (alt.filter(x => typeof x === 'object' && x !== null) as AutoEintrag[]) : []
+  return [...liste, eintrag].slice(-PROTOKOLL_MAX)
 }
 
 /** Whether a submitted prompt is the person's own: typed, sent from a phone, from Slack or by the host, not a plugin's or a notification. */
@@ -569,8 +657,6 @@ async function umgebungLesen($: Dollar) {
   if ((await read($, sprache)) !== sp) await update($, sprache, () => sp).catch(() => undefined)
   if ((await read($, modus)) !== m) await update($, modus, () => m).catch(() => undefined)
   if ((await read($, hatRelease)) !== r) await update($, hatRelease, () => r).catch(() => undefined)
-  const au = await $.store.get(AUTO_KEY).then(w => (w as { an?: unknown } | undefined)?.an === true, () => false)
-  if ((await read($, auto)) !== au) await update($, auto, () => au).catch(() => undefined)
 }
 
 // Live and lightning: the order goes out as the person's own prompt, like the review's. The
@@ -607,13 +693,14 @@ const istHookRueckmeldung = (text: string) => /^\s*Stop hook feedback:|may-kit, 
 
 /**
  * The answer the row reads: within the last turn the newest assistant message that carries a hint,
- * else the turn's newest text; a turn without any text falls back to the newest text before it.
+ * else the turn's newest text; a turn without any text falls back to the newest text before it
+ * (not with `rueckgriff` false: then '', so an earlier turn's hint is not taken for this one's).
  * The turn reaches back to the person's last prompt; tool results and hook feedback lie inside it.
  * 2026-11-08: the Stop hook model-line.mjs made the model add a lone "**Model:**" line after the
  * REVIEW RECOMMENDATION. Read alone, that last message hid the recommendation, and the Review
  * button had nothing to send.
  */
-export function antwortDerRunde(msgs: readonly { role: string; text: string; toolResults?: readonly unknown[] }[]): string {
+export function antwortDerRunde(msgs: readonly { role: string; text: string; toolResults?: readonly unknown[] }[], rueckgriff = true): string {
   let i = msgs.length - 1
   let neueste = ''
   for (; i >= 0; i--) {
@@ -627,7 +714,7 @@ export function antwortDerRunde(msgs: readonly { role: string; text: string; too
     if (traegtHinweis(m.text)) return m.text
     if (!neueste) neueste = m.text
   }
-  if (neueste) return neueste
+  if (neueste || !rueckgriff) return neueste
   for (; i >= 0; i--) {
     const m = msgs[i]
     if (m && m.role === 'assistant' && m.text.trim()) return m.text
@@ -638,6 +725,13 @@ export function antwortDerRunde(msgs: readonly { role: string; text: string; too
 async function letzteAntwort($: Dollar): Promise<string> {
   const msgs = await $.session.messages()
   return Array.isArray(msgs) ? antwortDerRunde(msgs) : ''
+}
+
+/** The answer the row reads, and the same without falling back before the turn: what this turn itself said. */
+async function rundeLesen($: Dollar): Promise<{ antwort: string; inRunde: string }> {
+  const msgs = await $.session.messages()
+  if (!Array.isArray(msgs)) return { antwort: '', inRunde: '' }
+  return { antwort: antwortDerRunde(msgs), inRunde: antwortDerRunde(msgs, false) }
 }
 
 const zurueck = ($: Dollar, alt: Hinweis | null) => update($, hinweis, () => alt).catch(() => undefined)
@@ -736,7 +830,8 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
   try {
     const vorWechsel = aktuell === undefined ? await aktuellLesen($) : aktuell
     if (wahl.compactOffen && !(await verdichten($, wahl.compactBefehl, spr))) return
-    if (await halt?.()) return
+    // no order point: /model and /effort need no network, so a pause lets them run and holds the order
+    if (await halt?.(false)) return
     // saved only now: a switch that stopped before /model leaves nothing to go back from
     const gemerkt = await vorherMerken($, vorWechsel)
     try {
@@ -899,8 +994,12 @@ let folge = 0
 let personBei = 0
 let andereBei = 0
 let rundeBei = 0
-/** Asked before a step; true stops the chain. */
-type Halt = () => Promise<boolean>
+/**
+ * Asked before a step; true stops the chain. `auftrag` false: no step that needs the network follows
+ * at once (between a switch's compaction and its /model), so a pause does not stop it there.
+ */
+type Halt = (auftrag?: boolean) => Promise<boolean>
+export type AutoAbbruch = 'person' | 'runde' | 'aus' | 'pause'
 const AUTO_START_MS = 250
 
 // Bounds for auto mode, counted from the person's last own prompt: a model that answers every order
@@ -918,21 +1017,21 @@ export function autoNeu() {
 
 /**
  * Carries out auto mode's steps in order; each is the same action its button runs. `abbruch` is asked
- * before every step and before an order goes out: the person wrote, another message came in, or auto
- * mode was switched off.
+ * before every step and before an order goes out: the person wrote, another message came in, auto
+ * mode was switched off, or the pause is on.
  */
 export async function autoAusfuehren(
   $: Dollar,
   plan: { schritte: AutoSchritt[]; wartet: AutoWartet },
   spr: Sprache = 'en',
-  abbruch?: () => Promise<'person' | 'runde' | 'aus' | null>,
+  abbruch?: (auftrag?: boolean) => Promise<AutoAbbruch | null>,
 ) {
   const t = TEXTE[spr]
   if (plan.wartet) $.ui.toast(plan.wartet === 'frage' ? t.autoPause.frage : t.autoHalt.agenten)
   if (plan.schritte.length === 0) return
   let gemeldet = false
-  const halt: Halt = async () => {
-    const grund = (await abbruch?.()) ?? null
+  const halt: Halt = async auftrag => {
+    const grund = (await abbruch?.(auftrag)) ?? null
     if (grund && !gemeldet) $.ui.toast(t.autoHalt[grund])
     gemeldet = gemeldet || grund !== null
     return grund !== null
@@ -968,7 +1067,7 @@ export async function autoAusfuehren(
         await reviewAbschicken($, s.stand, s.befehl, spr)
       } else if (s.art === 'compact') {
         autoFolge++
-        $.ui.toast(t.autoSchritt.compact)
+        $.ui.toast(s.weiter ? t.autoSchritt.compact : t.autoSchritt.compactWartet)
         await komprimieren($, s.befehl, undefined, spr, s.weiter, halt)
       } else {
         autoFolge++
@@ -985,11 +1084,183 @@ export async function autoAusfuehren(
   }
 }
 
+type AutoPlan = { schritte: AutoSchritt[]; wartet: AutoWartet }
+
+/**
+ * Starts a chain a moment from now. Held as a running step from now on, so no button starts beside it.
+ * Started by the clock, not from the calling hook: a command is refused inside a hook the turn waits on,
+ * and a compaction while the turn still runs. The hold covers the wait alone and lapses by itself: a
+ * callback that never runs must not block the row. The chain holds its own step from its first line on.
+ */
+function ketteStarten($: Dollar, plan: AutoPlan, spr: Sprache) {
+  const stand = personBei
+  const standAndere = andereBei
+  const abbruch = async (auftrag = true): Promise<AutoAbbruch | null> => {
+    if (personBei !== stand) return 'person'
+    if (andereBei !== standAndere) return 'runde'
+    if (pauseAn && auftrag) return 'pause'
+    return (await read($, auto).catch(() => true)) ? null : 'aus'
+  }
+  const nr = schrittBeginn(AUTO_START_MS + 10_000)
+  try {
+    $.clock.after(AUTO_START_MS, () => {
+      const lauf = autoAusfuehren($, plan, spr, abbruch)
+      schrittEnde(nr)
+      void lauf.catch(() => undefined)
+    })
+  } catch {
+    schrittEnde(nr)
+  }
+}
+
+// ---------- Pause (2026-12-05) ----------
+// One switch in the store for every chat on this machine ("gleich kein Internet mehr"). Soft: a running
+// turn gets an order into it, after the tool calls under way, to secure its state and end; its subagents
+// get their next tool calls refused; no chain of auto mode starts. Nothing is aborted the way Escape does.
+// When the pause is lifted only the chats it stopped carry on, and not one the person wrote to meanwhile.
+// The store has no watch: each session polls it. Module variables: a reload starts them over.
+
+const PAUSE_POLL_MS = 2000
+// the orders go out by the clock, never awaited inside the hook that noticed the switch
+const PAUSE_SENDEN_MS = 50
+let pauseAn = false
+/** The main loop's running turn: warned once, or started by the person during the pause (left alone). */
+let laufend: { turnId: string; gewarnt: boolean; vonPerson: boolean } | null = null
+/** Set by a prompt during the pause for the turn it starts, taken by that turn's start. */
+let naechste: 'person' | 'gewarnt' | null = null
+/** This chat was stopped by the pause: what it carries on with afterwards (a held chain, else the order to go on). */
+let pausiert: { personBei: number; plan?: AutoPlan; spr?: Sprache } | null = null
+let pauseUhr: { cancel: () => void } | null = null
+// reads that overtake each other: only the newest one applied counts
+let pauseLeseNr = 0
+let pauseAngewandt = 0
+
+const istPauseBefehl = (text: string) => text === DE.pauseBefehl || text === EN.pauseBefehl
+
+const spaeter = ($: Dollar, fn: () => Promise<unknown>) => {
+  try {
+    $.clock.after(PAUSE_SENDEN_MS, () => void fn().catch(() => undefined))
+  } catch {
+    void fn().catch(() => undefined)
+  }
+}
+
+async function auftragSenden($: Dollar, text: (t: typeof DE) => string, wait: boolean) {
+  const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
+  try {
+    const r = wait ? await $.prompt.submit({ text: text(t), asUser: true }) : await $.prompt.submit({ text: text(t), wait: false, asUser: true })
+    if (r.drop !== undefined) $.ui.toast(t.nichtGesendet(r.drop))
+  } catch (err) {
+    $.ui.toast(t.nichtGesendet(err instanceof Error ? err.message : String(err)))
+  }
+}
+
+/** Reads the switch; on a change starts or ends the pause for this chat, else checks the running turn again. */
+async function pauseLesen($: Dollar) {
+  const nr = ++pauseLeseNr
+  const wert = await $.store.get(PAUSE_KEY).then(
+    w => ({ an: (w as { an?: unknown } | undefined)?.an === true }),
+    () => null,
+  )
+  // unreadable: nothing changes; overtaken by a newer read: that one decides
+  if (wert === null || nr < pauseAngewandt) return
+  pauseAngewandt = nr
+  const an = wert.an
+  const warAn = pauseAn
+  pauseAn = an
+  // the transition first, before any wait: a read at the same moment then sees it done
+  if (an && !warAn) await pauseBeginnt($)
+  else if (!an && warAn) pauseEndet($)
+  else if (an) pauseWarnen($)
+  if ((await read($, pause).catch(() => !an)) !== an) await update($, pause, () => an).catch(() => undefined)
+}
+
+/**
+ * The order into the running turn, once per turn; not into a turn the person started during the pause.
+ * Checked and marked without a wait in between: two reads at the same moment send it once.
+ */
+function pauseWarnen($: Dollar): boolean {
+  const l = laufend
+  if (!pauseAn || !l || l.gewarnt || l.vonPerson) return false
+  l.gewarnt = true
+  pausiert ??= { personBei }
+  spaeter($, () => auftragSenden($, t => t.pauseBefehl, false))
+  return true
+}
+
+async function pauseBeginnt($: Dollar) {
+  if (pauseWarnen($)) return
+  // no turn runs, but a subagent in the background or a step of auto mode's (a compaction) does
+  if (schrittLaeuft() || (await agentenLaufen($))) pausiert ??= { personBei }
+}
+
+function pauseEndet($: Dollar) {
+  const p = pausiert
+  pausiert = null
+  naechste = null
+  // only a chat the pause stopped, and only if the person has not written to it since
+  if (!p || p.personBei !== personBei) return
+  void read($, sprache)
+    .catch((): Sprache => 'en')
+    .then(spr => $.ui.toast(TEXTE[spr].pauseWeiter))
+  if (p.plan && p.spr) ketteStarten($, p.plan, p.spr)
+  // without wait: false, so it waits until the turn the pause order ended is over
+  else spaeter($, () => auftragSenden($, t => t.pauseFortsetzen, true))
+}
+
+/** Starts the poll; a reload stops the old one and runs session.start again. */
+function pauseUhrStarten($: Dollar) {
+  pauseUhr?.cancel()
+  try {
+    pauseUhr = $.clock.every(PAUSE_POLL_MS, () => void pauseLesen($).catch(() => undefined))
+  } catch {
+    pauseUhr = null
+  }
+}
+
+// ---------- Protocol (2026-12-05) ----------
+// Each turn's end with a hint while auto mode is on, with the reason it did or did not act: the store is
+// this machine's, so the laptop's own protocol shows what happened there.
+
+let versionGelesen: string | null = null
+async function version($: Dollar): Promise<string> {
+  versionGelesen ??= await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`).then(
+    t => String((JSON.parse(String(t)) as { version?: unknown }).version ?? '?'),
+    () => '?',
+  )
+  return versionGelesen
+}
+
+async function protokollieren($: Dollar, art: HinweisArt, grund: AutoGrund) {
+  const sitzung = (await $.session.id().catch(() => '')).slice(0, 8)
+  const eintrag: AutoEintrag = { at: Date.now(), sitzung, art, grund, version: await version($) }
+  const alt = await $.store.get(PROTOKOLL_KEY).catch(() => undefined)
+  await $.store.set(PROTOKOLL_KEY, protokollNeu(alt, eintrag)).catch(() => undefined)
+}
+
+// /clear starts the conversation without the values kept with it: auto mode stays as it was in the chat.
+let autoNachClear: boolean | null = null
+
+/**
+ * Writes this chat's auto switch, kept with the conversation. `lasts` came with Claude Code 2.1.337: an
+ * engine before it that refuses the option gets the plain write (the switch then holds until the
+ * process ends, not past a resume).
+ */
+async function autoSetzen($: Dollar, wert: boolean) {
+  try {
+    await update($, auto, () => wert, { lasts: 'transcript' })
+  } catch {
+    await update($, auto, () => wert)
+  }
+}
+
 // The mode button: the bolt emoji (the person's choice, 2026-11-03). A Button holds only text, so
 // no SVG icon; a bolt-shaped glyph (U+03DF) and a word were tried and dropped.
 const BLITZ = '⚡'
 // The heavy-load button (weightlifter). Highlighted: this machine runs without the lock.
 const SCHWER = '🏋'
+// The pause button while no pause holds; during one it reads "▶ Resume" and is highlighted.
+const PAUSE = '⏸'
 
 // A small turning arc, grey at half strength so it reads on light and dark themes.
 const SPINNER =
@@ -1165,11 +1436,25 @@ async function pflegen($: Dollar, spr: Sprache, sitzungsstart: boolean) {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
+    pauseUhrStarten($)
+    void pauseLesen($).catch(() => undefined)
     void umgebungLesen($)
       .catch(() => undefined)
       .then(async () => pflegen($, await read($, sprache), true))
       .catch(() => undefined)
     return r
+  })
+
+  // /clear: the conversation ends, the process goes on without a new session.start. Auto mode is carried
+  // over to the next prompt; what the pause knew of this conversation's turns is over.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear') {
+      autoNachClear = await read($, auto).catch(() => null)
+      laufend = null
+      naechste = null
+      pausiert = null
+    }
+    return next(e)
   })
 
   // Only watches the request go out (model, effort) and passes the stream through untouched.
@@ -1179,14 +1464,36 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) rundeBei = ++folge
+    if (e.agentId === undefined) {
+      rundeBei = ++folge
+      laufend = { turnId: e.turnId, gewarnt: naechste === 'gewarnt', vonPerson: naechste === 'person' }
+      naechste = null
+      // a turn that started after the pause began, by a way no prompt hook saw: warned here
+      await pauseLesen($).catch(() => undefined)
+    }
     return next(e)
   })
+
+  // During the pause a subagent's next tool call is refused: it reports and ends, and the turn waiting
+  // on it reaches the pause order. The main loop keeps its tools (it secures its state with them). Module
+  // variables only; a guard that fails lets the call through.
+  on('tool.call', async ($, e, next) => {
+    if (pauseAn && pausiert !== null && e.agentId !== undefined) return { deny: TEXTE[await read($, sprache)].pauseAgent }
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
   on('prompt.submit', async ($, e, next) => {
     const wer = eingriff(e)
     if (wer === 'person') personBei = ++folge
     else if (wer === 'andere') andereBei = ++folge
+    // after the count: a pause lifted at this very moment does not send its order to go on beside the
+    // person's own prompt
+    await pauseLesen($).catch(() => undefined)
+    if (autoNachClear !== null) {
+      const war = autoNachClear
+      autoNachClear = null
+      if (war) await autoSetzen($, true).catch(() => undefined)
+    }
     // a typed /model or /compact is no prompt of the person's that would start auto mode's count over
     if (vonPerson(e) && !(e.command && LOKALE_BEFEHLE.has(e.command.name))) autoNeu()
     if (startetRelease(e.text)) await update($, releaseLaeuft, () => true).catch(() => undefined)
@@ -1200,22 +1507,45 @@ export const register: Register = on => {
       const basis = zuletzt ?? (await aktuellLesen($))
       zuletzt = nachBefehl(basis, befehl, e.command?.args ?? '') ?? zuletzt
     }
+    const lokal = befehl !== undefined && LOKALE_BEFEHLE.has(befehl)
+    const pauseAuftrag = istPauseBefehl(e.text)
+    const zusatz: string[] = []
+    if (pauseAn && !lokal) {
+      if (wer === 'andere') {
+        // a notification, a peer, another plugin: its turn is told of the pause
+        zusatz.push(TEXTE[await read($, sprache)].pauseZeile)
+        if (laufend && e.turnId !== undefined) laufend.gewarnt = true
+        else naechste = 'gewarnt'
+        pausiert ??= { personBei }
+      } else if (pauseAuftrag) {
+        // the pause order itself, which started a turn of its own: the turn ended just before it
+        if (e.turnId === undefined) naechste = 'gewarnt'
+      } else {
+        // the person's own prompt, or their press on one of the panel's buttons: they take over
+        pausiert = null
+        if (laufend) laufend.vonPerson = true
+        naechste = 'person'
+      }
+    }
     // The engine's own message (a notification) and a local built-in command get no line: no model
     // turn of the person's begins with them. Skills and prompt commands (/code-review, …) do.
-    if ((befehl && LOKALE_BEFEHLE.has(befehl)) || e.isMeta) return next(e)
-    const zeile = kontextZeile(await laufendLesen($).catch(() => null))
-    return next({ ...e, context: [...(e.context ?? []), zeile] })
+    if (!lokal && !e.isMeta && !pauseAuftrag) zusatz.push(kontextZeile(await laufendLesen($).catch(() => null)))
+    return zusatz.length > 0 ? next({ ...e, context: [...(e.context ?? []), ...zusatz] }) : next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
+      // the turn the pause order went into: what it ends with is the pause's, not a stage's
+      const warGewarnt = laufend?.gewarnt === true
+      laufend = null
+      await pauseLesen($).catch(() => undefined)
       try {
         // the language first: the review order a recommendation turns into is worded in it
         await umgebungLesen($).catch(() => undefined)
         const spr = await read($, sprache)
         const alt = await read($, hinweis)
         const laufen = await agentenLaufen($)
-        const antwort = await letzteAntwort($)
+        const { antwort, inRunde } = await rundeLesen($)
         const neu = nachAntwort(alt, antwort, alt?.phase === 'review-laeuft' && laufen, spr)
         const wahlAlt = await read($, modellwahl)
         const wahlNeu = wahlNachAntwort(wahlAlt, antwort)
@@ -1224,36 +1554,33 @@ export const register: Register = on => {
         if (!laufen && (await read($, releaseLaeuft))) await update($, releaseLaeuft, () => false).catch(() => undefined)
         if (JSON.stringify(neu) !== JSON.stringify(alt)) await update($, hinweis, () => neu)
         // Auto mode: only after an answer (not an interrupt, an error or a refusal), not when the person
-        // wrote into the turn, and never while a step of its own or a button's still hands over.
+        // wrote into the turn, and never while a step of its own or a button's still hands over. During
+        // the pause the chain is held for afterwards. Each reason is said and logged (2026-12-05).
         let kette = false
-        if (e.reason === 'answer' && e.answer.trim() !== '' && (await read($, auto)) && personBei <= rundeBei && !schrittLaeuft() && sperre() === null) {
-          const plan = autoSchritte({ antwort, schluss: e.answer, alt, neu, wahl: wahlNeu, vorher: await read($, vorher), agentenLaufen: laufen })
-          if (plan.schritte.length > 0 || plan.wartet) {
-            kette = plan.schritte.length > 0
-            const stand = personBei
-            const standAndere = andereBei
-            const abbruch = async () => {
-              if (personBei !== stand) return 'person' as const
-              if (andereBei !== standAndere) return 'runde' as const
-              const an = await $.store.get(AUTO_KEY).then(w => (w as { an?: unknown } | undefined)?.an === true, () => true)
-              return an ? null : ('aus' as const)
-            }
-            // Held as a running step from now on, so no button starts beside it. Started by the clock,
-            // not from this hook: a command is refused inside a hook the turn waits on, and a
-            // compaction while the turn still runs. The hold covers the wait alone and lapses by
-            // itself: a callback that never runs must not block the row. The chain holds its own step
-            // from its first line on.
-            const nr = schrittBeginn(AUTO_START_MS + 10_000)
-            try {
-              $.clock.after(AUTO_START_MS, () => {
-                const lauf = autoAusfuehren($, plan, spr, abbruch)
-                schrittEnde(nr)
-                void lauf.catch(() => undefined)
-              })
-            } catch {
-              schrittEnde(nr)
+        let grund: AutoGrund | null = null
+        if (await read($, auto)) {
+          if (e.reason !== 'answer') grund = 'abbruch'
+          else if (e.answer.trim() === '') grund = 'leer'
+          else if (personBei > rundeBei) grund = 'person'
+          else if (schrittLaeuft()) grund = 'schritt'
+          else if (sperre() !== null) grund = 'sperre'
+          else {
+            const plan = autoSchritte({ antwort, schluss: e.answer, alt, neu, wahl: wahlNeu, vorher: await read($, vorher), agentenLaufen: laufen })
+            const mitSchritt = plan.schritte.length > 0
+            grund = !mitSchritt ? (plan.wartet ?? 'nichts') : pauseAn || warGewarnt ? 'pause' : 'ok'
+            if (grund === 'pause') {
+              // lifted while this turn ended, the order to go on is under way already
+              if (pauseAn) pausiert = { personBei, plan, spr }
+            } else if (mitSchritt || plan.wartet) {
+              kette = mitSchritt
+              ketteStarten($, plan, spr)
             }
           }
+        }
+        const art = grund === null ? null : hinweisArt(inRunde)
+        if (art !== null && grund !== null) {
+          if (istStill(grund)) $.ui.toast(TEXTE[spr].autoNicht(TEXTE[spr].autoGrund[grund]))
+          void protokollieren($, art, grund).catch(() => undefined)
         }
         // The daily update, one store read when nothing is due; not awaited, git may take a while. Not
         // beside a chain: after a pull the module reloads and would cut the chain off in the middle.
@@ -1300,6 +1627,7 @@ export const register: Register = on => {
     const wahl = await read($, modellwahl)
     const zurueckZu = await read($, vorher)
     const autoJetzt = await read($, auto)
+    const pauseJetzt = await read($, pause)
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
     const Svg = 'Svg' in els ? (els.Svg as ElementConstructor<SvgProps>) : undefined
@@ -1420,18 +1748,31 @@ export const register: Register = on => {
       }
     }
 
-    // Like the heavy-load button nothing goes through the session: the press writes the store, which
-    // every chat on this machine reads at the end of its next turn. A hint already on the row is not
-    // carried out by the press; its own button is right beside.
+    // Like the heavy-load button nothing goes through the session: the press switches this chat's auto
+    // mode, kept with the conversation. A hint already on the row is not carried out by the press; its
+    // own button is right beside.
     const autoDruecken = async () => {
       try {
         const neu = !autoJetzt
-        await $.store.set(AUTO_KEY, { an: neu })
-        await update($, auto, () => neu).catch(() => undefined)
+        autoNachClear = null
+        await autoSetzen($, neu)
         $.ui.toast(neu ? t.autoAn : t.autoAus)
       } catch (err) {
         $.ui.toast(t.autoNichtGeschrieben(err instanceof Error ? err.message : String(err)))
       }
+    }
+
+    // Works while Claude works, that is its point. The press writes the store for every chat on this
+    // machine (each reads it every 2 s) and acts on this chat at once.
+    const pauseDruecken = async () => {
+      try {
+        const neu = !pauseJetzt
+        await $.store.set(PAUSE_KEY, { an: neu, seit: Date.now() })
+        $.ui.toast(neu ? t.pauseAnToast : t.pauseAusToast)
+      } catch (err) {
+        return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
+      }
+      void pauseLesen($).catch(() => undefined)
     }
 
     // Hover help: each button sits in a Box of its hover group; the matching text, drawn hidden
@@ -1442,6 +1783,7 @@ export const register: Register = on => {
       ['review', reviewLaeuft ? t.tipp.reviewLaeuft : t.tipp.review],
       ['compact', laeuftCompact ? t.tipp.compactLaeuft : t.tipp.compact],
       ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
+      ['pause', pauseJetzt ? t.tippPauseAn : t.tippPauseAus],
       ['live', laeuftRelease ? t.tipp.liveLaeuft : t.tipp.live],
       ['blitz', schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
       ['schwer', schwerOhne ? t.tipp.schwerAn : t.tipp.schwerAus],
@@ -1453,6 +1795,7 @@ export const register: Register = on => {
       review: t.review,
       compact: t.compact,
       auto: t.auto,
+      pause: PAUSE,
       live: t.live,
       blitz: BLITZ,
       schwer: SCHWER,
@@ -1522,6 +1865,16 @@ export const register: Register = on => {
           ),
         )}
         {mitTipp('auto', <Button key="auto" label={t.auto} variant={autoJetzt ? 'primary' : 'secondary'} dimColor={!autoJetzt} onPress={autoDruecken} />)}
+        {mitTipp(
+          'pause',
+          <Button
+            key="pause"
+            label={pauseJetzt ? t.pauseWeiterLabel : PAUSE}
+            variant={pauseJetzt ? 'primary' : 'secondary'}
+            dimColor={!pauseJetzt}
+            onPress={pauseDruecken}
+          />,
+        )}
         {mitRelease
           ? mitTipp(
               'live',

@@ -38,6 +38,9 @@ import {
   umsetzBefehl,
   wahlNachAntwort,
   weiterBefehl,
+  hinweisArt,
+  protokollNeu,
+  PROTOKOLL_MAX,
 } from '../hooks/register'
 
 const REVIEW = [
@@ -711,13 +714,23 @@ test('auto mode: the model goes back up only where a stage ends, and not while a
   expect(autoSchritte(lage('Stage 4 is in.')).schritte).toEqual([])
 })
 
-test('auto mode: a compact hint compacts and goes on; a question or a working subagent holds it back', () => {
+// 2026-12-05: a question no longer holds the compaction back, only the order to go on after it (§3a
+// lets both stand together; the person had to press Compact by hand each time).
+test('auto mode: a compact hint compacts and goes on; with a question it compacts and waits; a working subagent holds it back', () => {
   expect(autoSchritte(lage(COMPACT))).toEqual({ schritte: [{ art: 'compact', befehl: COMPACT_BEFEHL, weiter: true }], wartet: null })
   // an Open point that asks nothing does not block the compaction
   expect(autoSchritte(lage(`${COMPACT}\n\n**Open:** device test pending.`)).schritte.map(s => s.art)).toEqual(['compact'])
-  expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`))).toEqual({ schritte: [], wartet: 'frage' })
-  // the way back up is not held back by the question
-  expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`, { vorher: VORHER }))).toEqual({ schritte: [{ art: 'zurueck', auf: VORHER }], wartet: 'frage' })
+  expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`))).toEqual({ schritte: [{ art: 'compact', befehl: COMPACT_BEFEHL, weiter: false }], wartet: null })
+  // the way back up comes first, as without the question
+  expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`, { vorher: VORHER }))).toEqual({
+    schritte: [
+      { art: 'zurueck', auf: VORHER },
+      { art: 'compact', befehl: COMPACT_BEFEHL, weiter: false },
+    ],
+    wartet: null,
+  })
+  // a Next hint with a question stays held: the plan approval is the person's
+  expect(autoSchritte(lage(`Which of the two variants do you want?\n\n${WEITER}`)).wartet).toBe('frage')
   // P10: held back because a subagent works, and said so
   expect(autoSchritte(lage(COMPACT, { agentenLaufen: true }))).toEqual({ schritte: [], wartet: 'agenten' })
   expect(autoSchritte(lage(COMPACT, { agentenLaufen: true, vorher: VORHER }))).toEqual({ schritte: [], wartet: 'agenten' })
@@ -952,6 +965,54 @@ test('auto mode: who steps in on a chain: the person, another message, never the
   expect(eingriff({ origin: { kind: 'plugin', name: 'another-mod' } })).toBe('andere')
   expect(eingriff({ origin: { kind: 'plugin', name: 'may-kit-panel' } })).toBe(null)
   expect(eingriff({ origin: { kind: 'plugin', name: 'may-kit-panel' }, command: { name: 'model' } })).toBe(null)
+})
+
+// 2026-12-05: with a question the compaction runs, but no order to go on follows; the toast says so.
+test('auto mode: a compaction with a question sends no order to go on', async () => {
+  autoNeu()
+  const a = autoAttrappe()
+  await autoAusfuehren(a.$, autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`)), 'en', async () => null)
+  expect(a.schritte).toEqual([{ compact: { instructions: 'Continue e-mail: E12.d; basis docs/plans/x.md §G' } }])
+  expect(a.toasts).toEqual(['Auto: compacting, then the chat waits for your answer'])
+})
+
+// 2026-12-05: the pause stops a chain before anything that needs the network, but lets a switch that
+// already compacted set /model and /effort, so the chat carries on on the right model afterwards.
+test('auto mode: the pause holds the order, not the /model after a switch\'s compaction', async () => {
+  autoNeu()
+  const a = autoAttrappe()
+  let gefragt = 0
+  const pauseNachCompact = async (auftrag = true) => (++gefragt > 1 && auftrag ? ('pause' as const) : null)
+  await autoAusfuehren(a.$, autoSchritte(lage(WEITER)), 'en', pauseNachCompact)
+  expect(a.schritte.map(s => (s as { command?: string }).command ?? Object.keys(s as object)[0])).toEqual(['compact', 'model', 'effort'])
+  expect(a.toasts.at(-1)).toBe('Auto stopped: pause')
+  // before the first step: nothing at all
+  autoNeu()
+  const b = autoAttrappe()
+  await autoAusfuehren(b.$, autoSchritte(lage(COMPACT)), 'en', async (auftrag = true) => (auftrag ? 'pause' : null))
+  expect(b.schritte).toEqual([])
+})
+
+test('the protocol: the kind of hint, and at most the last entries', () => {
+  expect(hinweisArt(`${REVIEW}\n${COMPACT}`)).toBe('review')
+  expect(hinweisArt(COMPACT)).toBe('compact')
+  expect(hinweisArt(WEITER)).toBe('next')
+  expect(hinweisArt('OPUS ESCALATION RECOMMENDED\n- Problem: x')).toBe('eskalation')
+  expect(hinweisArt('Stage 4 is in.')).toBe(null)
+  const eintrag = (n: number) => ({ at: n, sitzung: 'abcd1234', art: 'compact' as const, grund: 'ok' as const, version: '0.6.0' })
+  expect(protokollNeu(undefined, eintrag(1))).toEqual([eintrag(1)])
+  expect(protokollNeu('kaputt', eintrag(1))).toEqual([eintrag(1)])
+  let liste: unknown = []
+  for (let i = 0; i < PROTOKOLL_MAX + 5; i++) liste = protokollNeu(liste, eintrag(i))
+  expect((liste as unknown[]).length).toBe(PROTOKOLL_MAX)
+  expect((liste as Array<{ at: number }>)[0]?.at).toBe(5)
+})
+
+test('the turn\'s own answer: without falling back to an earlier turn', () => {
+  const vorher = [{ role: 'user', text: 'go' }, { role: 'assistant', text: COMPACT }, { role: 'user', text: 'and now?' }]
+  expect(antwortDerRunde(vorher)).toBe(COMPACT)
+  expect(antwortDerRunde(vorher, false)).toBe('')
+  expect(antwortDerRunde([...vorher, { role: 'assistant', text: 'Done.' }], false)).toBe('Done.')
 })
 
 // Review 2026-11-19: /model failed after the model from before was saved; "back" then led to where the

@@ -420,42 +420,82 @@ test('the prompt line follows /effort and the live model, skips notifications an
   expect(zeile()?.startsWith('may-kit: running Sonnet high.')).toBe(true)
 })
 
-// 2026-11-17, auto mode: the wiring from the button through the store to the turn's end. The store is
-// held in memory beneath the plugin, so the test never switches the machine's real auto mode. The chain
+// 2026-11-17, auto mode: the wiring from the button to the turn's end. Since 2026-12-05 the switch is
+// this chat's state (kept with the conversation), held in memory beneath the plugin; the store, also in
+// memory, holds the pause and the protocol, so the test never touches the machine's real ones. The chain
 // starts by the clock a moment after the turn's end (a command is refused inside the hook the turn waits
 // on), so the tests move a clock of their own.
 const AUTO_ANTWORT = ['Stage done.', '```', 'REVIEW RECOMMENDATION', '- Opus review recommended: Yes', '- Model / Effort: Opus / high', '- Commits: 3f2a1b9', '```'].join('\n')
+const PAUSE_AUFTRAG =
+  'Pause: I have to break off, the internet may be gone shortly. Start no new step. Only bring the change under way into a clean state, commit your own finished changes (`git commit --only`) or note the state in the plan, and end the turn with one line of state.'
+const FORTSETZEN = 'Pause over. Carry on where you left off.'
 
 function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an: boolean) {
   const vomPlugin: string[] = []
+  const eingang: Array<{ text: string; turnId?: string; context?: readonly string[]; vomPlugin: boolean }> = []
   const toasts: string[] = []
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('prompt.submit', (_, e) => {
     if (e.origin?.kind === 'plugin') vomPlugin.push(e.text)
-    return { text: e.text }
+    eingang.push({ text: e.text, turnId: e.turnId, context: e.context, vomPlugin: e.origin?.kind === 'plugin' })
+    return { text: e.text, context: e.context }
   })
   on('ui.toast', (_, e) => {
     toasts.push(JSON.stringify(e))
     return { value: undefined } as never
   })
-  on('agent.list', () => ({ value: [] }) as never)
-  const speicher = new Map<string, unknown>(an ? [['auto', { an: true }]] : [])
+  let agenten: unknown[] = []
+  on('agent.list', () => ({ value: agenten }) as never)
+  // this chat's state: the auto switch as seeded, then as the plugin writes it (with how long it lasts)
+  const zustand = new Map<string, unknown>([['auto', an]])
+  const geschrieben: Array<{ key: string; value: unknown; lasts?: string }> = []
+  on('state.get', (_, e, next) => (zustand.has(e.key) ? ({ value: { value: zustand.get(e.key), version: 1 } } as never) : next(e)))
+  on('state.set', (_, e, next) => {
+    if (e.key === 'auto' || e.key === 'pause') {
+      zustand.set(e.key, e.value)
+      geschrieben.push({ key: e.key, value: e.value, lasts: (e as { lasts?: string }).lasts })
+    }
+    return next(e)
+  })
+  const speicher = new Map<string, unknown>()
   on('store.get', (_, e) => ({ value: speicher.get(e.key) }) as never)
   on('store.set', (_, e) => (speicher.set(e.key, e.value), { value: undefined }) as never)
-  on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: AUTO_ANTWORT }] }) as never)
+  let antwort = AUTO_ANTWORT
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'go' }, { role: 'assistant', text: antwort }] }) as never)
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   const uhr = mock.clock(on)
-  const person = (text: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+  const person = (text: string, turnId?: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...(turnId ? { turnId } : {}) } as never)
   const beginn = (turnId: string) => $.turn.start({ text: 'go', turnId })
   const ende = (turnId: string, mehr: Record<string, unknown> = {}) =>
-    $.turn.complete({ answer: AUTO_ANTWORT, reason: 'answer', durationMs: 1, isAborted: false, turnId, ...mehr } as never)
+    $.turn.complete({ answer: antwort, reason: 'answer', durationMs: 1, isAborted: false, turnId, ...mehr } as never)
   // past the start delay, and whatever the chain left running
   const warten = async () => {
     await uhr.advance(300)
     await uhr.settle()
   }
-  return { vomPlugin, toasts, speicher, person, beginn, ende, warten }
+  // one poll of the pause switch (every 2 s) and the order it sends a moment later
+  const pollen = async () => {
+    await uhr.advance(2100)
+    await uhr.settle()
+  }
+  const pauseSetzen = (wert: boolean) => speicher.set('pause', { an: wert, seit: 1 })
+  return {
+    vomPlugin,
+    eingang,
+    toasts,
+    speicher,
+    zustand,
+    geschrieben,
+    person,
+    beginn,
+    ende,
+    warten,
+    pollen,
+    pauseSetzen,
+    antwortSetzen: (text: string) => void (antwort = text),
+    agentenSetzen: (liste: unknown[]) => void (agenten = liste),
+  }
 }
 
 test('auto mode: off, an answer only highlights; switched on by its button, the review starts by itself', async ($, on) => {
@@ -473,7 +513,11 @@ test('auto mode: off, an answer only highlights; switched on by its button, the 
   expect((await aus.find({ key: 'review' }))?.props.variant).toBe('primary')
   await aus.press({ key: 'auto' })
   await aus.unmount()
-  expect(b.speicher.get('auto')).toEqual({ an: true })
+  // this chat's own value, kept with the conversation (the kit raises a kept value again as it goes);
+  // nothing for the other chats in the store
+  expect(b.geschrieben[0]).toEqual({ key: 'auto', value: true, lasts: 'transcript' })
+  expect(b.geschrieben.every(w => w.key === 'auto' && w.value === true)).toBe(true)
+  expect(b.speicher.has('auto')).toBe(false)
   const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
   expect((await an.find({ key: 'auto' }))?.props.variant).toBe('primary')
   await an.unmount()
@@ -517,16 +561,16 @@ test('auto mode: a prompt of the person\'s into the turn or right after it, or A
   expect(b.vomPlugin).toEqual([])
   expect(b.toasts.join()).toContain('Auto stopped: you wrote yourself')
 
-  // Auto switched off (in this chat or another) before the chain started
+  // Auto switched off in this chat before the chain started
   await b.beginn('t3')
   await b.ende('t3')
-  b.speicher.set('auto', { an: false })
+  b.zustand.set('auto', false)
   await b.warten()
   expect(b.vomPlugin).toEqual([])
   expect(b.toasts.join()).toContain('Auto stopped: switched off')
 
   // nobody intervenes: the order goes out
-  b.speicher.set('auto', { an: true })
+  b.zustand.set('auto', true)
   await b.beginn('t4')
   await b.ende('t4')
   await b.warten()
@@ -577,4 +621,169 @@ test('auto mode: another message before the chain stops it; a local command that
   await $.prompt.submit({ text: '', wait: false, origin: { kind: 'composer' }, command: { name: 'cost', args: '' } } as never)
   await b.warten()
   expect(b.vomPlugin).toEqual([ORDER])
+})
+
+// 2026-12-05: auto mode per chat. /clear starts the conversation without the values kept with it; the
+// switch comes back with the next prompt.
+test('auto mode per chat: /clear keeps it on, written back with the next prompt', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: {} } as never)
+  // the new conversation starts without it
+  b.zustand.set('auto', false)
+  await b.person('next task')
+  expect(b.geschrieben[0]).toEqual({ key: 'auto', value: true, lasts: 'transcript' })
+  expect(b.zustand.get('auto')).toBe(true)
+})
+
+// 2026-12-05, pause: one order into the running turn, once; after the pause the chat carries on.
+test('pause: a running turn gets one order to stop, and one to carry on once the pause is lifted', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  // without the prompt line about the model choice (that it enters the running turn, wait: false, the
+  // kit does not show: it sets no turnId on a plugin's prompt)
+  expect(b.eingang.at(-1)?.context ?? []).toEqual([])
+  await b.pollen()
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  const zeile = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await zeile.find({ key: 'pause' }))?.props.label).toBe('▶ Resume')
+  expect((await zeile.find({ key: 'pause' }))?.props.variant).toBe('primary')
+  await zeile.unmount()
+  await b.ende('t1')
+  b.pauseSetzen(false)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, FORTSETZEN])
+  expect(b.toasts.join()).toContain('Pause over: this chat carries on')
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, FORTSETZEN])
+})
+
+test('pause: a chat the person wrote to meanwhile, or one that rested, does not carry on by itself', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  // resting: nothing at all
+  b.pauseSetzen(true)
+  await b.pollen()
+  b.pauseSetzen(false)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([])
+
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  await b.ende('t1')
+  // the person takes over during the pause: their turn gets no order, and nothing follows the pause
+  await b.person('one more thing')
+  await b.beginn('t2')
+  await b.pollen()
+  await b.ende('t2')
+  b.pauseSetzen(false)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+})
+
+// Review of the own diff: the person's prompt read the lifted pause first and the order to go on went
+// out beside it.
+test('pause: lifted at the moment the person writes, no order to go on goes out beside their prompt', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  await b.ende('t1')
+  b.pauseSetzen(false)
+  await b.person('back again')
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+})
+
+test('pause: a notification is told of it, a subagent\'s tool call is refused, the main loop\'s is not', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  // before the pause a subagent works freely
+  expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never))).toContain('ran')
+  b.pauseSetzen(true)
+  await b.pollen()
+  expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never))).toContain('may-kit: PAUSE')
+  expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'git status' } as never))).toContain('ran')
+  await b.ende('t1')
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+  expect(b.eingang.at(-1)?.context).toEqual(['may-kit: PAUSE is on. Start nothing new; at most secure the state and end the turn with one line of state.'])
+})
+
+test('pause: no chain of auto mode starts; the one held starts once the pause is lifted', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  // the pause begins while the turn ends with its review recommendation
+  b.pauseSetzen(true)
+  await b.ende('t1')
+  await b.warten()
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([])
+  b.pauseSetzen(false)
+  await b.pollen()
+  await b.warten()
+  expect(b.vomPlugin).toEqual([ORDER])
+})
+
+test('the pause button: shown dim, a press switches the pause for every chat, also while Claude works', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  const aus = await $.ui.mount({ ...BAND, surface: 'vscode', props: { ...BAND.props, isWorking: true } })
+  expect((await aus.find({ key: 'pause' }))?.props.label).toBe('⏸')
+  expect((await aus.find({ key: 'pause' }))?.props.variant).toBe('secondary')
+  await aus.press({ key: 'pause' })
+  await aus.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: true })
+  expect(b.toasts.join()).toContain('Pause for every chat')
+  await b.warten()
+  const an = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await an.find({ key: 'pause' }))?.props.label).toBe('▶ Resume')
+  await an.press({ key: 'pause' })
+  await an.unmount()
+  expect(b.speicher.get('pause')).toMatchObject({ an: false })
+})
+
+// 2026-12-05: "auto does not always take hold" (on the laptop, cause not evidenced). Each turn's end with a
+// hint says why auto mode did not act, and the store keeps it per machine.
+test('auto mode: a reason that passed in silence is said and logged; a started chain is logged as ok', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  await b.person('Stop, not yet')
+  await b.ende('t1')
+  await b.warten()
+  expect(b.toasts.join()).toContain('Auto does not act: you wrote into the turn')
+  await b.beginn('t2')
+  await b.ende('t2')
+  await b.warten()
+  expect(b.vomPlugin).toEqual([ORDER])
+  const protokoll = b.speicher.get('autoProtokoll') as Array<{ art: string; grund: string; version: string }>
+  expect(protokoll.map(p => [p.art, p.grund])).toEqual([
+    ['review', 'person'],
+    ['review', 'ok'],
+  ])
+  expect(typeof protokoll[0]?.version).toBe('string')
+  // a turn without a hint is not logged
+  b.antwortSetzen('Just an answer.')
+  await b.beginn('t3')
+  await b.ende('t3')
+  await b.warten()
+  expect((b.speicher.get('autoProtokoll') as unknown[]).length).toBe(2)
 })
