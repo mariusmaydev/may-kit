@@ -22,7 +22,8 @@ Out of the box, Claude Code leaves the process up to the model: it may plan a on
 ```mermaid
 flowchart LR
   T[Task] --> P{Planning trigger?}
-  P -- yes --> PL[Plan mode<br/>plan written to a file]
+  P -- yes --> PM[Model line for the planning<br/>stay, or switch first]
+  PM --> PL[Plan mode<br/>plan written to a file]
   P -- no --> M
   PL --> M[Model line<br/>stay, or switch]
   M --> I[Implement]
@@ -35,7 +36,7 @@ flowchart LR
 ### 1. Rules — `CLAUDE.md`
 
 - **Planning by checklist, not by gut feeling.** Plan mode is mandatory as soon as one trigger applies: three or more files, a database migration, auth or security, shared foundation code, concurrency, money logic, a new pattern — or a bug whose cause isn't understood yet. The list beats the model's self-assessment, because a model that hasn't understood a bug usually thinks it's simple.
-- **A model line before every change.** Either *"Opus xhigh fits, because …"* with a named reason, or a ready-to-run switch: `/model` → Sonnet, Effort high. Opus makes the decisions; Sonnet high carries out a finished plan.
+- **A model line before every change — and before every planning.** Either *"Opus xhigh fits, because …"* with a named reason, or a ready-to-run switch: `/model` → Sonnet, Effort high. Opus makes the decisions; Sonnet high carries out a finished plan. A new task that needs a plan gets the choice first, so a session left on Sonnet switches up before it plans (the hint then carries the line `Phase: planning`).
 - **Plans live in files** (`docs/plans/<date>-<slug>.md`), so they survive compaction and the end of the session — and another model can carry them out without redesigning the architecture.
 - **An escalation protocol** for when the executing model finds out the plan is wrong: stop, leave the work in a named state, hand back to the stronger model.
 - **Compact at section boundaries, not at a token count.** Plan approved, stage committed, bug found: that's when Claude offers a `/compact` with exactly the instructions the next section needs.
@@ -80,6 +81,7 @@ While a review, compaction or release runs, a spinner stands in for the button; 
 **Auto mode.** With "Auto" on, the panel acts on the hints of an answer by itself; the rules for Claude stay the same. The switch belongs to the chat: a new chat starts with it off, a resumed or compacted one keeps it, `/clear` keeps it too.
 
 - **Down:** a `**Next:**` hint runs its `/compact`, `/model` and `/effort` and sends the order to carry out the task.
+- **Before a planning:** a `**Next:**` hint with the line `Phase: planning` switches the same way, mostly up, and sends the order to plan instead. Back on the model from before the first switch, "↺" has nothing left to restore.
 - **Up:** where a stage ends on the switched model (a review recommendation, a compact hint), the model and effort from before come back, ahead of review and compaction. A question in between or a plain result leaves the work where it is. An `OPUS ESCALATION RECOMMENDED` goes back up with an order to take it over.
 - **Review:** a `REVIEW RECOMMENDATION` with commits starts the review.
 - **Compact:** a compact hint compacts with its instructions and then sends the order to continue.

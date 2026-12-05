@@ -10,7 +10,7 @@
 
 **How** to answer is governed by the output style `Marius` (`output-styles/marius.md` in the `may-kit` repo, active through `"outputStyle": "Marius"` in `~/.claude/settings.json`). This file governs **when** something is said.
 
-**Answer language:** the `language` setting if there is one (the installer sets it from the system language), otherwise the language the user writes in; English by default. The fixed markers of §3, §3a, §4 and §5 (`**Model:**`, `**Next:**`, `**Compact now:**`, `REVIEW RECOMMENDATION` and its field names, `Plan:`, `OPUS ESCALATION RECOMMENDED`, the `| Finding | Result |` table, the `/model` → … command form) are written **verbatim in every language**: the `may-kit-panel` mod reads exactly them. Everything around them is translated.
+**Answer language:** the `language` setting if there is one (the installer sets it from the system language), otherwise the language the user writes in; English by default. The fixed markers of §3, §3a, §4 and §5 (`**Model:**`, `**Next:**`, `**Compact now:**`, `REVIEW RECOMMENDATION` and its field names, `Plan:`, `Phase: planning`, `OPUS ESCALATION RECOMMENDED`, the `| Finding | Result |` table, the `/model` → … command form) are written **verbatim in every language**: the `may-kit-panel` mod reads exactly them. Everything around them is translated.
 
 If the style is missing (foreign environment, codespace), the floor is: result first, short whole sentences, no narration of tool use, no closing summary; file:line, error messages, numbers and warnings stay complete; detailed only for compliance, auth, migrations and destructive operations.
 
@@ -41,6 +41,8 @@ This list **beats self-assessment**: A model that hasn't understood a cause typi
 
 ## 2. Planning phase
 
+**Model for the planning:** Before a planning phase, the first answer to the new task makes the model choice for the planning (§3) — from the request and at most a glance at one or two files; exploring belongs to the planning itself. Same model → the `**Model:**` line names the planning (`**Model:** Opus xhigh fits for planning, because …`) and the planning starts in the same answer. Other model → `**Next:**` with the line `Phase: planning` below it, no `/compact` (the request is the context the planning needs), end the answer; nothing is explored or written before the switch.
+
 The tool is the built-in **plan mode** (write the plan, output it, wait for approval) — no separate mechanism beside it. Read first, then plan: affected code, architecture, conventions, dependencies. All essential architecture and design decisions are made **here**, not during implementation.
 
 The plan contains: affected files and components · planned changes · interfaces · data flows · dependencies · invariants and constraints · edge cases · risks and side effects · required tests · verification steps · possible regressions. The yardstick: **another model must be able to implement it without redesigning the architecture.**
@@ -53,7 +55,7 @@ The **last line of the plan** is the model line from §3 — so it already stand
 
 ## 3. Model recommendation
 
-**When:** in **every turn that changes files** — before the first change to code, configuration or docs, regardless of whether a planning phase ran (§1) and however small the change is. Excepted are only turns without a change (research, questions) and edits to memory, plan or scratchpad files. Even "just do it" does not lift it; it costs a line, not a round.
+**When:** in **every turn that changes files** — before the first change to code, configuration or docs, regardless of whether a planning phase ran (§1) and however small the change is — and in the first answer to a task that needs a planning phase (§1, see §2), for the planning. Excepted are only turns without a change (research, questions) and edits to memory, plan or scratchpad files. Even "just do it" does not lift it; it costs a line, not a round.
 
 **The model stays** — exactly one line, then keep working:
 
@@ -65,16 +67,16 @@ The **last line of the plan** is the model line from §3 — so it already stand
 
 ````
 **Next:** [first `/compact`, then] `/model` → [Opus | Sonnet], Effort [medium | high | xhigh]. [Reason, one sentence.]
-Plan: <path> [· then Opus review]
+Plan: <path> [· then Opus review]      ← or: Phase: planning
 
 ```
 /compact …   ← only if a cut point per §3a is reached at the same time
 ```
 ````
 
-Required content: model, effort, reason; plan file as soon as one has been written (§2); "then Opus review" if §5 already points to "Yes". The spelling `/model` → <model>, Effort <level> is fixed: the mod reads exactly it.
+Required content: model, effort, reason; plan file as soon as one has been written (§2); "then Opus review" if §5 already points to "Yes". Before a planning (§2) the second line is `Phase: planning` instead — never together with `Plan:`; the panel then sends the order to plan instead of to implement. The spelling `/model` → <model>, Effort <level> is fixed: the mod reads exactly it.
 
-**Choose first, compare second:** Pick the model by the criteria below as if nothing were running yet — the running model is no argument for itself. Only then compare. Running Opus and a Sonnet criterion is met → `**Next:**`, also for a small task; the "↺" button brings Opus back afterwards.
+**Choose first, compare second:** Pick the model by the criteria below as if nothing were running yet — the running model is no argument for itself. Only then compare. Running model differs from the one chosen → `**Next:**`, in either direction: Opus running and a Sonnet criterion met (also for a small task; the "↺" button brings Opus back afterwards), or Sonnet running and an Opus criterion met — the planning of a new task included.
 
 **Compare before you recommend:** Check the recommended model against what is running — named in the system prompt and in the line `may-kit: running <model> <effort>` the panel puts beside each prompt. Same model is the "stays" case, even when only the effort differs: write the `**Model:**` line and carry on in the same turn — no `**Next:**`, no waiting for the user. If the effort you would pick differs from the running one, the line says so with the command, so the user can raise it for the next turn: `**Model:** Opus fits (xhigh would be better: /effort xhigh), because …`. `**Next:**` only when the model differs.
 
@@ -88,6 +90,7 @@ Required content: model, effort, reason; plan file as soon as one has been writt
 - **Sonnet medium** — mechanical, fully defined work: repetitive changes, boilerplate, renames, simple tests, migration to a fixed interface, small refactorings without an architecture decision.
 - **Sonnet high** — **preferred executor** for well-planned implementation: architecture is settled, plan detailed, components known, target behavior and verification unambiguous, no fundamental decisions left to expect. **After an approved plan without a highest-level part it is the default**; Opus then needs a criterion from its list that the plan leaves open, named in the line.
 - **Small task without a plan** (one or two files, clear goal, cause known, no highest-level topic of the project): Sonnet too — medium if mechanical, high otherwise. No plan is needed for that.
+- **Planning** — Opus xhigh as soon as an Opus criterion applies to the planning work (open architecture, unclear requirement or behavior, cause not understood, new pattern, a highest-level topic of the project). Sonnet high plans only what is fully specified and follows a known pattern (e.g. the same change across many files).
 - **Opus xhigh** — as soon as one applies: open architecture decision · unclear requirement or unclear system behavior · cause not understood · deep analysis only possible during implementation · complex interactions between systems · concurrency and race conditions · risky migration · security · complex state management · distributed or agent systems · an error would be systemic and hard to notice. A criterion counts only for **the work still ahead in this task** — not because the project, the feature area or an earlier step had it.
 
 **Coupling to the project model:** If the project has its own autonomy or risk model (levels 1–3, risk classes S/M/L or similar), **its vocabulary prevails**:
@@ -208,4 +211,4 @@ The MCP server `chrome-devtools` (user scope, `~/.claude.json`) hangs on **one**
 
 ---
 
-*Created 2026-09-03, tightened 2026-11-02, §3a compaction 2026-11-03, §3 model line before every implementation 2026-11-03, English with language-neutral markers 2026-11-03, §3 same model stays, effort from the panel's prompt line, Stop hook removed 2026-11-08, §3a hint never skipped, review and open question no blocker 2026-11-11, §3 choose the model before comparing, Sonnet as default after a plan and for small tasks 2026-11-17.*
+*Created 2026-09-03, tightened 2026-11-02, §3a compaction 2026-11-03, §3 model line before every implementation 2026-11-03, English with language-neutral markers 2026-11-03, §3 same model stays, effort from the panel's prompt line, Stop hook removed 2026-11-08, §3a hint never skipped, review and open question no blocker 2026-11-11, §3 choose the model before comparing, Sonnet as default after a plan and for small tasks 2026-11-17, §2/§3 model choice for the planning, `Phase: planning`, switch up named 2026-12-05.*

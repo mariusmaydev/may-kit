@@ -314,6 +314,7 @@ test('a Next hint gives model, effort, its compaction and the plan', async () =>
     compactBefehl: '/compact Implement stage 4; basis docs/plans/2026-11-03-x.md §3',
     compactOffen: true,
     plan: 'docs/plans/2026-11-03-x.md',
+    planung: false,
   })
   expect(modellAus('**Next:** `/model` → Opus, Effort xhigh. Cause unclear.')).toEqual({
     modell: 'opus',
@@ -321,7 +322,27 @@ test('a Next hint gives model, effort, its compaction and the plan', async () =>
     compactBefehl: null,
     compactOffen: false,
     plan: null,
+    planung: false,
   })
+})
+
+// 2026-12-05: before the planning of a new task the hint switches (up, mostly) and says so in its own line.
+const PLANUNG = '**Next:** `/model` → Opus, Effort xhigh. The architecture is still open.\nPhase: planning'
+
+test('a Next hint before a planning says so; Fable is read as a model', async () => {
+  expect(modellAus(PLANUNG)).toEqual({ modell: 'opus', effort: 'xhigh', compactBefehl: null, compactOffen: false, plan: null, planung: true })
+  expect(modellAus('**Next:** `/model` → Opus, Effort xhigh. Open.\n  phase:  Planning')?.planung).toBe(true)
+  // the word in running prose is no marker
+  expect(modellAus('**Next:** `/model` → Opus, Effort xhigh. Next phase: planning the rollout.')?.planung).toBe(false)
+  expect(modellAus('**Next:** `/model` → Fable, Effort high. Open.')?.modell).toBe('fable')
+  const wahl = modellAus(PLANUNG)!
+  expect(umsetzBefehl(wahl)).toBe('Plan the task (now Opus xhigh).')
+  expect(umsetzBefehl(wahl, 'de')).toBe('Planen (jetzt Opus xhigh).')
+  expect(umsetzBefehl({ ...wahl, modell: 'fable', effort: 'high' })).toBe('Plan the task (now Fable high).')
+  // the same switch once to plan, once to implement: two different hints
+  const umsetzend = { ...wahl, planung: false }
+  expect(wahlNachAntwort(umsetzend, PLANUNG)).toEqual(wahl)
+  expect(wahlNachAntwort(wahl, PLANUNG)).toBe(wahl)
 })
 
 test('the former Weiter hint is read the same way', async () => {
@@ -331,6 +352,7 @@ test('the former Weiter hint is read the same way', async () => {
     compactBefehl: '/compact Etappe 4 umsetzen; Grundlage docs/plans/2026-11-03-x.md §3',
     compactOffen: true,
     plan: 'docs/plans/2026-11-03-x.md',
+    planung: false,
   })
 })
 
@@ -434,7 +456,7 @@ test('the override file: the button switches only schwerlast', () => {
 
 // 2026-11-08: the line beside each prompt names model and effort, so Claude can tell "stays" from a switch.
 test('the prompt line names the running model and effort, or only the rule', () => {
-  const regel = 'A turn that changes files starts with the model choice (CLAUDE.md §3): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; Opus running and a Sonnet criterion met → **Next:**. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.'
+  const regel = 'A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.'
   expect(kontextZeile({ modell: 'claude-opus-5-5', effort: 'high' })).toBe(`may-kit: running Opus high. ${regel}`)
   expect(kontextZeile({ modell: 'sonnet', effort: null })).toBe(`may-kit: running Sonnet. ${regel}`)
   expect(kontextZeile(null)).toBe(`may-kit: ${regel}`)
@@ -695,6 +717,10 @@ test('auto mode: a Next hint is carried out, unless the answer asks the person s
   // P8: the hint stood in a message before the turn's closing text, the question in that text
   expect(autoSchritte(lage(WEITER, { schluss: 'One thing first: shall the old table go?' }))).toEqual({ schritte: [], wartet: 'frage' })
   expect(autoSchritte(lage(WEITER, { schluss: 'The plan stands.' })).schritte).toHaveLength(1)
+  // before a planning the same: one switch, which then sends the order to plan; a question holds it
+  expect(autoSchritte(lage(PLANUNG))).toEqual({ schritte: [{ art: 'modell', wahl: modellAus(PLANUNG) }], wartet: null })
+  expect(autoSchritte(lage(`Do you mean the web app or the panel?\n\n${PLANUNG}`))).toEqual({ schritte: [], wartet: 'frage' })
+  expect(offeneFrage(PLANUNG)).toBe(false)
 })
 
 // Review 2026-11-17 (P4): every turn's end on the switched model went back up, the next answer down
@@ -767,7 +793,7 @@ test('auto mode: an escalation goes back up with an order; on the stronger model
 
 // What the chain runs on: the switch attrappe, with commands and compactions that can fail, a clock
 // for the retry, and the writes to the plugin's state.
-function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[] } = {}) {
+function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[]; vorher?: unknown } = {}) {
   const schritte: unknown[] = []
   const toasts: string[] = []
   const geschrieben: string[] = []
@@ -789,7 +815,7 @@ function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[] } 
     },
     prompt: { submit: (a: { text: string }) => (schritte.push({ submit: a.text }), Promise.resolve({})) },
     state: {
-      get: () => Promise.resolve({ value: undefined, version: 0 }),
+      get: (ref: { key: string }) => Promise.resolve({ value: ref.key === 'vorher' ? opts.vorher : undefined, version: 0 }),
       set: (ref: { key: string }) => (geschrieben.push(ref.key), Promise.resolve({ isSet: true, version: 1 })),
       update: (ref: { key: string }) => (geschrieben.push(ref.key), Promise.resolve()),
       read: () => Promise.resolve(null),
@@ -1017,6 +1043,24 @@ test('the turn\'s own answer: without falling back to an earlier turn', () => {
 
 // Review 2026-11-19: /model failed after the model from before was saved; "back" then led to where the
 // session already stood.
+// 2026-12-05: Sonnet high → Opus xhigh for a planning leads back to the model from before the first
+// switch. "↺" then has nothing to restore, and the next switch down saves Opus xhigh, not Opus high.
+test('a switch back to the model from before forgets it; a further switch down keeps it', async () => {
+  const hoch = autoAttrappe({ vorher: { modell: 'claude-opus-5-5', effort: 'high' } })
+  await modellWechseln(hoch.$, modellAus(PLANUNG)!, undefined, { modell: 'sonnet', effort: 'high' })
+  expect(hoch.schritte).toEqual([{ command: 'model', args: 'opus' }, { command: 'effort', args: 'xhigh' }, { submit: 'Plan the task (now Opus xhigh).' }])
+  // nothing saved on top of it, then cleared
+  expect(hoch.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
+  const runter = autoAttrappe({ vorher: { modell: 'claude-opus-5-5', effort: 'high' } })
+  await modellWechseln(runter.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, { modell: 'sonnet', effort: 'high' })
+  expect(runter.geschrieben.filter(k => k === 'vorher')).toHaveLength(0)
+  // the first switch saves what ran before, also when that is the model it switches to (effort only)
+  const erst = autoAttrappe()
+  await modellWechseln(erst.$, modellAus(PLANUNG)!, undefined, { modell: 'claude-opus-5-5', effort: 'high' })
+  // saved, not cleared
+  expect(erst.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
+})
+
 test('a switch whose /model fails leaves nothing saved to go back to', async () => {
   const a = autoAttrappe({ modellFehler: 'unknown model' })
   await modellWechseln(a.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, VORHER)

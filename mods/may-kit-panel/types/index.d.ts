@@ -16,11 +16,13 @@ export type Hinweis = {
  * file the hint names.
  */
 export type Modellwahl = {
-  modell: 'opus' | 'sonnet'
+  modell: 'opus' | 'sonnet' | 'fable'
   effort: 'low' | 'medium' | 'high' | 'xhigh'
   compactBefehl: string | null
   compactOffen: boolean
   plan: string | null
+  /** The switch comes before a planning (line `Phase: planning`): the order then says to plan, not to implement. */
+  planung: boolean
 }
 
 /** The model and effort the session ran on before the first switch: what the "↺" button restores. */

@@ -256,7 +256,7 @@ test('a switch saves the model before it, and the reset button restores it', asy
   // settings and no requests, so the effort stays unknown here)
   let modell = 'claude-opus-5-5'
   on('session.model', () => ({ value: modell }) as never)
-  const wahl = { modell: 'sonnet', effort: 'high', compactBefehl: null, compactOffen: false, plan: null }
+  const wahl = { modell: 'sonnet', effort: 'high', compactBefehl: null, compactOffen: false, plan: null, planung: false }
   const mem = new Map<string, { value: unknown; version: number }>([['modellwahl', { value: wahl, version: 1 }]])
   on('state.get', (_, e, next) => (mem.has(e.key) ? ({ value: mem.get(e.key) } as never) : next(e)))
   on('state.set', (_, e, next) => {
@@ -387,7 +387,7 @@ test('a prompt goes out with the line naming model and effort beside it', async 
   await $.prompt.submit({ text: 'Fix the bug', wait: false, origin: { kind: 'composer' } })
   expect(gesehen.at(-1)?.text).toBe('Fix the bug')
   expect(gesehen.at(-1)?.context?.at(-1)).toBe(
-    'may-kit: running Opus high. A turn that changes files starts with the model choice (CLAUDE.md §3): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; Opus running and a Sonnet criterion met → **Next:**. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.',
+    'may-kit: running Opus high. A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.',
   )
 })
 

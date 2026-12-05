@@ -53,7 +53,7 @@ export const spracheAus = (wert: unknown): Sprache =>
   typeof wert === 'string' && /^(german|deutsch|de)\b/i.test(wert.trim()) ? 'de' : 'en'
 
 /** A model's display name in the orders and labels. */
-const modellName = (m: Modellwahl['modell']) => (m === 'opus' ? 'Opus' : 'Sonnet')
+const modellName = (m: Modellwahl['modell']) => (m === 'opus' ? 'Opus' : m === 'fable' ? 'Fable' : 'Sonnet')
 
 // The panel's own texts and the orders it sends, per language. The German side is the wording the
 // panel always had; German orders stay character-identical, because projects' CLAUDE.md files
@@ -91,6 +91,7 @@ const DE = {
   nichtZurueckgestellt: (g: string) => `Nicht zurückgestellt: ${g}`,
   // the orders the panel sends
   umsetzen: (plan: string | null, modell: string, effort: string) => `Umsetzen${plan ? ` nach Plan ${plan}` : ''} (jetzt ${modell} ${effort}).`,
+  planen: (modell: string, effort: string) => `Planen (jetzt ${modell} ${effort}).`,
   reviewStarten: (shas: string, modell: string, effort: string) =>
     `Review starten: Commits ${shas}, Subagent ${modell}/${effort}. Befunde in deinen Dateien beheben, testen, committen.`,
   weiter: 'Komprimiert. Weiter mit dem nächsten Abschnitt.',
@@ -98,8 +99,8 @@ const DE = {
   modusSchnell: 'Modus schnell',
   modusSorgfaeltig: 'Modus sorgfältig',
   tipp: {
-    modellMit: (name: string, compactOffen: boolean, plan: string | null) =>
-      `Wechselt auf ${name}${compactOffen ? ' (vorher komprimieren)' : ''} und schickt den Auftrag zur Umsetzung${plan ? ` nach ${plan}` : ''}.`,
+    modellMit: (name: string, compactOffen: boolean, plan: string | null, planung = false) =>
+      `Wechselt auf ${name}${compactOffen ? ' (vorher komprimieren)' : ''} und schickt den Auftrag zur ${planung ? 'Planung' : `Umsetzung${plan ? ` nach ${plan}` : ''}`}.`,
     modellOhne: 'Stellt Modell und Effort nach dem letzten „Weiter:“-Hinweis um: /compact (falls genannt), /model, /effort, dann der Auftrag zur Umsetzung.',
     zurueck: (vorher: string | null) => `Stellt Modell und Effort zurück auf ${vorher ?? 'den Stand vor dem ersten Wechsel'}. Schickt keinen Auftrag.`,
     reviewLaeuft: 'Das Review läuft. Ein Klick hakt es von Hand ab.',
@@ -219,6 +220,7 @@ const EN: typeof DE = {
   zurueckAuf: (name: string) => `Back to ${name}`,
   nichtZurueckgestellt: (g: string) => `Not restored: ${g}`,
   umsetzen: (plan: string | null, modell: string, effort: string) => `Implement${plan ? ` per plan ${plan}` : ''} (now ${modell} ${effort}).`,
+  planen: (modell: string, effort: string) => `Plan the task (now ${modell} ${effort}).`,
   reviewStarten: (shas: string, modell: string, effort: string) =>
     `Start review: commits ${shas}, subagent ${modell}/${effort}. Fix findings in your files, test, commit.`,
   weiter: 'Compacted. Continue with the next section.',
@@ -226,8 +228,8 @@ const EN: typeof DE = {
   modusSchnell: 'Mode fast',
   modusSorgfaeltig: 'Mode careful',
   tipp: {
-    modellMit: (name: string, compactOffen: boolean, plan: string | null) =>
-      `Switches to ${name}${compactOffen ? ' (compacting first)' : ''} and sends the order to carry out the task${plan ? ` per ${plan}` : ''}.`,
+    modellMit: (name: string, compactOffen: boolean, plan: string | null, planung = false) =>
+      `Switches to ${name}${compactOffen ? ' (compacting first)' : ''} and sends the order to ${planung ? 'plan' : `carry out the task${plan ? ` per ${plan}` : ''}`}.`,
     modellOhne: 'Switches model and effort after the last “Next:” hint: /compact (if named), /model, /effort, then the order to carry out the task.',
     zurueck: (vorher: string | null) => `Restores model and effort to ${vorher ?? 'the state before the first switch'}. Sends no order.`,
     reviewLaeuft: 'The review is running. A click ticks it off by hand.',
@@ -347,7 +349,7 @@ export function modellKurz(modell: string): string {
 export function modellAus(antwort: string): Modellwahl | null {
   const zeile = antwort.match(/\*\*(?:Weiter|Next):\*\*([^\n]*)/)?.[1]
   if (!zeile) return null
-  const m = zeile.match(/\/model`?\s*(?:→|->)\s*(Opus|Sonnet)\b/i)
+  const m = zeile.match(/\/model`?\s*(?:→|->)\s*(Opus|Sonnet|Fable)\b/i)
   if (!m) return null
   const e = zeile.match(/Effort\s+(low|medium|high|xhigh)\b/i)
   const compactBefehl = /\/compact\b/.test(zeile) ? compactAus(antwort) ?? '/compact' : null
@@ -358,11 +360,13 @@ export function modellAus(antwort: string): Modellwahl | null {
     compactBefehl,
     compactOffen: compactBefehl !== null,
     plan,
+    planung: /^[ \t]*Phase:\s*planning\b/im.test(antwort),
   }
 }
 
-/** The order sent once the model is switched: carry out the task, by the plan when there is one. */
-export const umsetzBefehl = (w: Modellwahl, sprache: Sprache = 'en') => TEXTE[sprache].umsetzen(w.plan, modellName(w.modell), w.effort)
+/** The order sent once the model is switched: plan the task (line `Phase: planning`), else carry it out, by the plan when there is one. */
+export const umsetzBefehl = (w: Modellwahl, sprache: Sprache = 'en') =>
+  w.planung ? TEXTE[sprache].planen(modellName(w.modell), w.effort) : TEXTE[sprache].umsetzen(w.plan, modellName(w.modell), w.effort)
 
 /**
  * Next pending switch after an answer. The same hint read again (a turn after its compaction)
@@ -371,7 +375,7 @@ export const umsetzBefehl = (w: Modellwahl, sprache: Sprache = 'en') => TEXTE[sp
 export function wahlNachAntwort(alt: Modellwahl | null, antwort: string): Modellwahl | null {
   const neu = modellAus(antwort)
   if (!neu) return alt
-  if (alt && alt.modell === neu.modell && alt.effort === neu.effort && alt.compactBefehl === neu.compactBefehl && alt.plan === neu.plan) return alt
+  if (alt && alt.modell === neu.modell && alt.effort === neu.effort && alt.compactBefehl === neu.compactBefehl && alt.plan === neu.plan && alt.planung === neu.planung) return alt
   return neu
 }
 
@@ -483,7 +487,7 @@ export function nachAntwort(alt: Hinweis | null, antwort: string, agentenLaufen 
 // With auto mode on, the panel acts on the hint itself instead of highlighting a button. What the
 // person decides stays with the person: plan approval, a question in the answer, the release.
 
-const HINWEISZEILE = /^\*\*(?:Compact now|Jetzt komprimieren|Next|Weiter|Model|Modell):\*\*|^Plan:/
+const HINWEISZEILE = /^\*\*(?:Compact now|Jetzt komprimieren|Next|Weiter|Model|Modell):\*\*|^Plan:|^Phase:/
 // a question mark that ends a sentence: behind it a blank, a closing mark or the line's end ("?.", "?x=1" are code)
 const FRAGT = /\?(?=[\s"'“”’«»‹›)\]*_|<]|$)/
 const ohneCode = (z: string) => z.replace(/`[^`]*`/g, '')
@@ -844,6 +848,12 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
       throw err
     }
     zuletzt = nachBefehl(zuletzt ?? vorWechsel, 'model', wahl.modell)
+    // back on the model from before the first switch (Sonnet → Opus for a planning): "↺" would have
+    // nothing to restore, and the next switch down saves the state from here (Opus xhigh, not Opus high)
+    if (!gemerkt) {
+      const v = await read($, vorher).catch(() => null)
+      if (v && modellKurz(v.modell) === modellKurz(wahl.modell)) await update($, vorher, () => null).catch(() => undefined)
+    }
     const befehle = await $.command.list().catch(() => [])
     if (befehle.some(c => c.name === 'effort')) {
       await $.command.run({ command: 'effort', args: wahl.effort })
@@ -907,11 +917,12 @@ async function laufendLesen($: Dollar): Promise<Vorher | null> {
  * cut point (§3a), which a review recommendation used to block for good. Since 2026-11-17 it names the order
  * "choose, then compare": "Same model → carry on" as the first words read as "stay where you are", and a
  * switch to Sonnet was hardly ever recommended. About 70 tokens, behind the prompt: no extra request, the
- * prompt cache stays.
+ * prompt cache stays. Since 2026-12-05 it names the planning and both directions: it spoke only of
+ * Opus → Sonnet, and a session switched down planned the next task on Sonnet.
  */
 export function kontextZeile(aktuell: Vorher | null): string {
   const lauf = aktuell ? `running ${modellKurz(aktuell.modell)}${aktuell.effort ? ` ${aktuell.effort}` : ''}. ` : ''
-  return `may-kit: ${lauf}A turn that changes files starts with the model choice (CLAUDE.md §3): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; Opus running and a Sonnet criterion met → **Next:**. At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
+  return `may-kit: ${lauf}A new task that needs planning (CLAUDE.md §1) and every turn that changes files start with the model choice (§3, for planning §2): pick by the criteria as if nothing ran, then compare — same model → **Model:** line and carry on; other model, either way → **Next:** (before planning with the line Phase: planning). At a cut point end with **Compact now:** (§3a); a review recommendation or an open question does not block it.`
 }
 
 /** What the session runs on now: the last request's, else /model and the effort setting; null if unreadable. */
@@ -1051,7 +1062,7 @@ export async function autoAusfuehren(
       if (autoFolge >= AUTO_MAX) return $.ui.toast(t.autoPause.grenze(AUTO_MAX))
       if (s.art === 'modell') {
         // without the /compact text: a model that repeats its hint words the command anew each time
-        const marke = JSON.stringify([s.wahl.modell, s.wahl.effort, s.wahl.plan])
+        const marke = JSON.stringify([s.wahl.modell, s.wahl.effort, s.wahl.plan, s.wahl.planung])
         if (marke === autoLetzteWahl) return $.ui.toast(t.autoPause.gleich)
         autoLetzteWahl = marke
         autoFolge++
@@ -1831,7 +1842,7 @@ export const register: Register = on => {
     // Hover help: each button sits in a Box of its hover group; the matching text, drawn hidden
     // right of the row, shows while the pointer rests on the button (no hook runs, BoxHoverProps).
     const tipps: Array<[string, string]> = [
-      ['modell', wahl && wahlName ? t.tipp.modellMit(wahlName, wahl.compactOffen, wahl.plan) : t.tipp.modellOhne],
+      ['modell', wahl && wahlName ? t.tipp.modellMit(wahlName, wahl.compactOffen, wahl.plan, wahl.planung) : t.tipp.modellOhne],
       ['zurueck', t.tipp.zurueck(vorherName)],
       ['review', reviewLaeuft ? t.tipp.reviewLaeuft : t.tipp.review],
       ['compact', laeuftCompact ? t.tipp.compactLaeuft : t.tipp.compact],

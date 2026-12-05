@@ -63,7 +63,7 @@ Sparingly. A link with a line number only when it proves something or the user s
 
 ## Hints about model, compaction, review
 
-**The markers are fixed.** They stay verbatim in every answer language, because the `may-kit-panel` mod reads exactly them: `**Model:**`, `**Next:**`, `**Compact now:**`, `Plan:`, `/model` → …, `REVIEW RECOMMENDATION` with its field names, and the table headers `| Finding | Result |`. Translate everything around them, never the markers.
+**The markers are fixed.** They stay verbatim in every answer language, because the `may-kit-panel` mod reads exactly them: `**Model:**`, `**Next:**`, `**Compact now:**`, `Plan:`, `Phase: planning`, `/model` → …, `REVIEW RECOMMENDATION` with its field names, and the table headers `| Finding | Result |`. Translate everything around them, never the markers.
 
 **The model stays** — before every implementation as the first line, then the work goes on (CLAUDE.md §3):
 
@@ -78,6 +78,11 @@ This line is not a preamble and is not covered by "Leave out". It is also the ri
 > ```
 > /compact Implement stage 4; basis docs/plans/…-stage-4.md §3; pitfalls: …
 > ```
+
+Before the planning of a new task (CLAUDE.md §2) the second line is `Phase: planning`, without `Plan:` and without `/compact`; the panel then sends the order to plan:
+
+> **Next:** `/model` → Opus, Effort xhigh. The architecture is still open.
+> Phase: planning
 
 Compaction only: `**Compact now:** <section> done, state in <file>.` plus the `/compact` command in a code block.
 
