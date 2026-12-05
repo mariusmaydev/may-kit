@@ -18,8 +18,7 @@ You are setting up **may-kit**, an opinionated Claude Code configuration: global
    - `~/.claude/CLAUDE.md` and `~/.claude/output-styles` point into the repo.
    - `~/.claude/settings.json`: `"outputStyle": "Marius"`, `CLAUDE_CODE_PLUGIN_DIRS` names `…/may-kit/mods/may-kit-panel`, and no `hooks.Stop` entry names `model-line.mjs`.
    - `~/.claude/settings.json`: `"language"` holds the system language (e.g. `german`, `czech`), or is absent on an English system. Never overwrite a value the user set; to switch languages, only the user edits it.
-   - `claude plugin validate <repo>/mods/may-kit-panel` and `claude plugin test <repo>/mods/may-kit-panel` are green. They need Claude Code 2.1.337 or later; if `claude --version` is older, report it and run them with the VS Code extension's own `claude` (Windows: `%USERPROFILE%\.vscode\extensionsnthropic.claude-code-<version>-win32-x64esources
-ative-binary\claude.exe`).
+   - `claude plugin validate <repo>/mods/may-kit-panel` and `claude plugin test <repo>/mods/may-kit-panel` are green. They need Claude Code 2.1.337 or later; if `claude --version` is older, report it and run them with the VS Code extension's own `claude` (Windows: `%USERPROFILE%\.vscode\extensions\anthropic.claude-code-<version>-win32-x64\resources\native-binary\claude.exe`).
 4. **Note to the user:** The mod and the style take effect only in a **new** chat. Claude's answers and the panel follow the `language` setting: English by default, German buttons and orders for `german`.
 
 ## 2. Project (per workspace)

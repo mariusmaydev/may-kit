@@ -466,7 +466,7 @@ function autoBuehne($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an:
   on('turn.complete', (_, e) => ({ text: e.answer }))
   const uhr = mock.clock(on)
   const person = (text: string, turnId?: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...(turnId ? { turnId } : {}) } as never)
-  const beginn = (turnId: string) => $.turn.start({ text: 'go', turnId })
+  const beginn = (turnId: string, text = 'go') => $.turn.start({ text, turnId })
   const ende = (turnId: string, mehr: Record<string, unknown> = {}) =>
     $.turn.complete({ answer: antwort, reason: 'answer', durationMs: 1, isAborted: false, turnId, ...mehr } as never)
   // past the start delay, and whatever the chain left running
@@ -707,21 +707,100 @@ test('pause: lifted at the moment the person writes, no order to go on goes out 
   expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
 })
 
-test('pause: a notification is told of it, a subagent\'s tool call is refused, the main loop\'s is not', async ($, on) => {
+test("pause: a notification is told of it, a subagent's tool call is refused, the main loop's and the engine's forks' are not", async ($, on) => {
   const b = autoBuehne($, on, false)
   on('tool.call', () => ({ result: 'ran' }) as never)
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
   await b.person('go')
   await b.beginn('t1')
+  b.agentenSetzen([{ id: 'a1', description: 'tests', type: 'general-purpose', status: 'running' }])
   // before the pause a subagent works freely
   expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never))).toContain('ran')
   b.pauseSetzen(true)
   await b.pollen()
   expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never))).toContain('may-kit: PAUSE')
   expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'git status' } as never))).toContain('ran')
-  await b.ende('t1')
-  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+  // a compaction or memory fork carries an id no agent list names
+  expect(JSON.stringify(await $.tool.call({ tool: 'Write', file_path: 'm.md', content: 'x', agentId: 'fork-1' } as never))).toContain('ran')
+  // delivered into the running turn: told of the pause
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, turnId: 't1', origin: { kind: 'task-notification' } } as never)
   expect(b.eingang.at(-1)?.context).toEqual(['may-kit: PAUSE is on. Start nothing new; at most secure the state and end the turn with one line of state.'])
+  b.agentenSetzen([])
+  await b.ende('t1')
+  // an engine message that starts a turn takes no rewrite: that turn gets the order at its start, once
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, origin: { kind: 'task-notification' } } as never)
+  expect(b.eingang.at(-1)?.context ?? []).toEqual([])
+  await b.beginn('t2', 'Background task finished')
+  await b.pollen()
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, PAUSE_AUFTRAG])
+})
+
+// Review 2026-12-05 (H1): "Carry on" went out over an answer that asked the person something.
+test('pause: after it, a chat whose last answer asks the person waits; lifted during the turn, its answer decides', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  b.antwortSetzen('State: stage 3 committed. Shall I implement plan X next?')
+  await b.ende('t1')
+  b.pauseSetzen(false)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+  expect(b.toasts.join()).toContain('Pause over: this chat waits for your answer')
+
+  // lifted while the stopped turn still runs: decided at its end, on its answer
+  await b.person('go on')
+  await b.beginn('t2')
+  b.pauseSetzen(true)
+  await b.pollen()
+  b.pauseSetzen(false)
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, PAUSE_AUFTRAG])
+  b.antwortSetzen('State: stage 4 half done, notes in the plan.')
+  await b.ende('t2')
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG, PAUSE_AUFTRAG, FORTSETZEN])
+})
+
+// Review 2026-12-05 (M1): the order that came too late for its turn started one of its own and got a second.
+test('pause: the order that starts a turn of its own gets no second one', async ($, on) => {
+  const b = autoBuehne($, on, false)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await b.person('go')
+  await b.beginn('t1')
+  b.pauseSetzen(true)
+  await b.pollen()
+  await b.ende('t1')
+  await b.beginn('t2', PAUSE_AUFTRAG)
+  await b.pollen()
+  await b.pollen()
+  expect(b.vomPlugin).toEqual([PAUSE_AUFTRAG])
+})
+
+// Review 2026-12-05 (M2, L4): a notification during the pause stopped the turn the person had started.
+test('pause: a chat the person took over stays theirs: no line, free subagents, no held chain afterwards', async ($, on) => {
+  const b = autoBuehne($, on, true)
+  on('tool.call', () => ({ result: 'ran' }) as never)
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  b.pauseSetzen(true)
+  await b.pollen()
+  await b.person('I am still here, review this')
+  await b.beginn('t1')
+  await b.pollen()
+  b.agentenSetzen([{ id: 'a1', description: 'review', type: 'general-purpose', status: 'running' }])
+  await $.prompt.submit({ text: 'Background task finished', wait: false, isMeta: true, turnId: 't1', origin: { kind: 'task-notification' } } as never)
+  expect(b.eingang.at(-1)?.context ?? []).toEqual([])
+  expect(JSON.stringify(await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never))).toContain('ran')
+  b.agentenSetzen([])
+  await b.ende('t1')
+  await b.warten()
+  b.pauseSetzen(false)
+  await b.pollen()
+  await b.warten()
+  expect(b.vomPlugin).toEqual([])
 })
 
 test('pause: no chain of auto mode starts; the one held starts once the pause is lifted', async ($, on) => {

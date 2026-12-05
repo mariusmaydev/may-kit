@@ -92,8 +92,8 @@ While a review, compaction or release runs, a spinner stands in for the button; 
 
 - A running turn gets one order, after the tool calls under way: start nothing new, bring the change under way into a clean state, commit your own finished changes or note the state in the plan, and end with one line of state.
 - Subagents get their next tool calls refused and report back; a notification that comes in is told of the pause; no chain of auto mode starts.
-- A chat you write to during the pause is yours: it gets no order. A resting chat stays untouched.
-- *▶ Resume* lifts the pause. Only the chats it stopped carry on, and not one you wrote to meanwhile; a step of auto mode the pause held runs then.
+- A chat you write to during the pause is yours until it ends: no order, no refused subagents, nothing afterwards. A resting chat gets no order; one a notification wakes during the pause is told of it.
+- *▶ Resume* lifts the pause. Only the chats it stopped carry on, and not one you wrote to meanwhile; a step of auto mode the pause held runs then. A chat whose last answer asks you something waits for your answer instead.
 - Every chat reads the switch every 2 seconds. The pause order needs Claude Code 2.1.337 or later (the VS Code extension updates itself); older versions only hold auto mode and subagents.
 
 The panel speaks the language of your `language` setting: German buttons, messages and orders for `german`, English for everything else. German orders are *"Review starten"*, *"Release nach production"* and *"Modus schnell"* / *"Modus sorgfältig"*; the older German markers (`**Weiter:**`, `REVIEW-EMPFEHLUNG`, `.claude/arbeitsmodus`) are still recognised.
@@ -160,8 +160,7 @@ claude plugin validate mods/may-kit-panel
 claude plugin test mods/may-kit-panel
 ```
 
-The panel uses `lasts` and `wait: false`, which came with Claude Code 2.1.337: an older `claude` on the PATH reports them as type errors and fails the auto mode tests. Run the checks with a current one (on Windows also `…\.vscode\extensionsnthropic.claude-code-<version>-win32-x64esources
-ative-binary\claude.exe`).
+The panel uses `lasts` and `wait: false`, which came with Claude Code 2.1.337: an older `claude` on the PATH reports them as type errors and fails the auto mode tests. Run the checks with a current one (on Windows also `…\.vscode\extensions\anthropic.claude-code-<version>-win32-x64\resources\native-binary\claude.exe`).
 
 Never commit credentials, tokens or token prefixes. Machine-specific things (paths, SSH hosts, logins) stay out of this repo; project rules belong in the project's own `CLAUDE.md`.
 

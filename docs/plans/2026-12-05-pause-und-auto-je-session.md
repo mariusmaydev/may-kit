@@ -36,7 +36,7 @@ Deshalb Teil D: Gründe sichtbar machen und protokollieren, statt auf Verdacht z
 - `abbruch` der Kette fragt `read($, auto)` statt des Stores (Grund `'aus'` bleibt).
 - Texte DE/EN: `autoAn` „Automodus an (dieser Chat)“, `tippAutoAn/Aus` ohne „alle Chats“.
 
-## B. Frage am Schnittpunkt (Vorschlag, Freigabe offen)
+## B. Frage am Schnittpunkt (umgesetzt 2026-12-05 mit dem Auftrag „B Frage+Compact ohne weiter“)
 
 In `autoSchritte`, Zweig `compact`: Fragt die Antwort, wird trotzdem komprimiert, aber **ohne** Auftrag zum Weitermachen (`{ art: 'compact', befehl, weiter: false }`, `wartet: null`), Toast `autoSchritt.compactWartet` „Auto: komprimiere, danach wartet die Session auf deine Antwort“. Begründung: §3a erlaubt das Komprimieren mit offener Frage ausdrücklich; die Gefahr aus Review 2026-11-19 war der Auftrag „weiter“ über Marius' Kopf hinweg, und der entfällt. Unverändert: `**Next:**` mit Frage bleibt gehalten (Planfreigabe gehört Marius), laufende Subagenten halten weiter an, `/clear` bleibt Handarbeit.
 
@@ -154,5 +154,19 @@ In `autoSchritte`, Zweig `compact`: Fragt die Antwort, wird trotzdem komprimiert
 - **Versionen:** `lasts` und `prompt.submit({ wait: false })` gibt es erst ab Claude Code 2.1.337 (2.1.332 kennt sie nicht, das Terminal-`claude` hier ist 2.1.323). `autoSetzen` schreibt bei einem Fehler ohne `lasts`. Ältere Engines halten in der Pause nur Auto und Subagenten an. Tests und Typprüfung mit `…\.vscode\extensions\anthropic.claude-code-2.1.337-win32-x64\resources\native-binary\claude.exe`.
 - **Test-Kit:** setzt bei `wait: false` keine `turnId`; dass der Auftrag in die laufende Runde geht, prüft nur der Handtest.
 - **`tools/auto-analyse.cjs`:** zwei Modi, `transkripte [<dir>] [<seit>]` (wie §0) und `protokoll` (liest `autoProtokoll` aus dem Store dieses Rechners).
+
+## Review 2026-12-05 (3354d46, 0b4cdc0)
+
+- **H1:** Nach der Pause kein „weiter“ über eine Antwort, die Marius fragt (`weiterMachen` prüft `offeneFrage`, sonst Toast „wartet auf deine Antwort“). Endet die Pause, während die angehaltene Runde noch läuft, entscheidet ihr Ende (`weiterNachRunde`).
+- **M1:** Der Pause-Auftrag, der eine eigene Runde startet, markiert sie über `turn.start`-Text als gewarnt; `naechste` entfällt.
+- **M2/L4:** `pauseUebernommen`: Schreibt Marius während der Pause (oder drückt einen Knopf, erkannt an der Knopfsperre), gehört der Chat ihm bis zum Ende der Pause: keine Pause-Zeile, keine Absage an Subagenten, keine gehaltene Kette, kein Fortsetzen.
+- **M3:** kaputte Steuerzeichen im Windows-Pfad in README/INSTALL repariert.
+- **L1:** Eigene Panel-Aufträge ohne Knopfsperre (eine Kette im Zeitfenster) zählen nicht als Eingriff; ihre Runde bekommt den Pause-Auftrag.
+- **L2:** `pauseBeginnt` setzt `pausiert` nur, wenn die Pause nach dem Warten noch an ist.
+- **L5:** Text „kein Schritt“ nennt alle Fälle.
+- **L6:** Absage nur für Agenten aus `$.agent.list()`, Engine-Forks (Komprimieren, Memory) behalten ihre Werkzeuge. Verworfen: verlorener Protokolleintrag bei zwei gleichzeitigen Turn-Enden (Diagnose, selten); alter Store-Schlüssel `auto` (harmlos).
+- **L3 verworfen:** Pause zwischen `/effort` und Umsetzauftrag: das allgemeine Fortsetzen genügt, die letzte Antwort nennt Plan und Ziel, das Modell steht schon.
+- **Ungeprüft entschärft:** Toast für `schritt`/`sperre` nur, wenn der Schlusstext der Runde selbst den Hinweis trägt (eigene Komprimier-Runde in VS Code). Benachrichtigung, die eine Runde startet (`isMeta`, kein Umschreiben): keine Kontextzeile, die Runde bekommt den Auftrag bei `turn.start`.
+- **Sicherheits-Hinweise:** Pause-Auftrag an der Herkunft erkannt; unlesbarer Auto-Schalter gilt als aus; Sprache der Absage mit Rückfall. Die Wache für Werkzeugaufrufe lässt bei einem eigenen Fehler bewusst durch: Die Pause stimmt eigene Sessions ab und ist keine Sicherheitsgrenze.
 
 **Model:** Opus xhigh fits, because die Pause über Prozessgrenzen mit Runden-Grenzen und laufenden Auto-Ketten zusammenspielt (Nebenläufigkeit, Wettläufe).
