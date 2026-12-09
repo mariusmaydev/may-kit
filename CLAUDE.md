@@ -116,7 +116,7 @@ Compaction happens at a **section boundary**, not at a token count. Goal: the ne
 **Cut points** — then give the hint:
 - Plan approved, implementation begins. The exploration has served its purpose; the implementation needs only the plan.
 - Stage or task done: verified (or committed in mode `fast`), state documented — also when a review recommendation follows.
-- Review findings fixed and committed.
+- Review findings fixed and committed (not the result of a review with `Parallel: Yes`, §5: the stage under way goes on).
 - Bug hunt finished: cause and fix are settled, nobody needs the traces of the search any more.
 - Change of topic: the new task has nothing to do with the previous one → `/clear` instead of `/compact`.
 

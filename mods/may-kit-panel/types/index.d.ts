@@ -12,8 +12,11 @@ export type Hinweis = {
   parallel?: boolean
 }
 
-/** A review started with "Parallel: Yes": the order sent and when. */
-export type ReviewHintergrund = { befehl: string; seit: number }
+/**
+ * A review started with "Parallel: Yes": the order sent and when, the subagents of the main loop that ran
+ * before it, and, once the review's own turn has ended, the ones it started (the reviewer).
+ */
+export type ReviewHintergrund = { befehl: string; seit: number; vorher?: string[]; reviewer?: string[] }
 
 /**
  * A model switch the last "**Next:**" hint recommends (CLAUDE.md §3; the former "**Weiter:**" counts

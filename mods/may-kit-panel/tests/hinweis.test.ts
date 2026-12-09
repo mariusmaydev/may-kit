@@ -46,6 +46,7 @@ import {
   startetParallelReview,
   andereAgenten,
   hintergrundVorbei,
+  reviewerFestlegen,
   nachParallelStart,
   pauseWert,
 } from '../hooks/register'
@@ -1166,25 +1167,49 @@ test('parallel review in auto mode: review and compaction in one chain, the way 
   expect(autoSchritte(lage(`${REVIEW}\n${COMPACT}`)).schritte.map(s => s.art)).toEqual(['review'])
 })
 
-test('parallel review: exactly one running agent beside it is the reviewer; any other still holds the chain', () => {
-  expect(andereAgenten(1, true)).toBe(false)
-  expect(andereAgenten(2, true)).toBe(true)
-  expect(andereAgenten(1, false)).toBe(true)
-  expect(andereAgenten(0, false)).toBe(false)
-  // the background review is over with its table, or once no subagent works
-  expect(hintergrundVorbei('| Finding | Result |\n|---|---|', 1)).toBe(true)
-  expect(hintergrundVorbei('Stage 5 goes on.', 0)).toBe(true)
-  expect(hintergrundVorbei('Stage 5 goes on.', 1)).toBe(false)
+test('parallel review: the reviewer is what its own turn started; any other agent still holds the chain', () => {
+  // its own turn still runs: one new agent is taken for the reviewer, one that ran before never
+  const start = { befehl: 'x', seit: 1, vorher: ['x1'] }
+  expect(andereAgenten([], start)).toBe(false)
+  expect(andereAgenten(['r1'], start)).toBe(false)
+  expect(andereAgenten(['x1', 'r1'], start)).toBe(true)
+  expect(andereAgenten(['r1', 'r2'], start)).toBe(true)
+  // its turn ended: the agents it started are the reviewer (review 2026-12-09, M4)
+  const fest = reviewerFestlegen(start, ['x1', 'r1'])
+  expect(fest.reviewer).toEqual(['r1'])
+  expect(reviewerFestlegen(fest, ['x1', 'r1', 'y'])).toBe(fest)
+  expect(andereAgenten(['r1'], fest)).toBe(false)
+  expect(andereAgenten(['r1', 'x1'], fest)).toBe(true)
+  // the reviewer finished before its notification was read, another agent runs: that one holds
+  expect(andereAgenten(['y'], fest)).toBe(true)
+  expect(andereAgenten(['a'], null)).toBe(true)
+  expect(andereAgenten([], null)).toBe(false)
+  // over: its table, its reviewer gone, or none started
+  expect(hintergrundVorbei('| Finding | Result |\n|---|---|', ['r1'], fest)).toBe(true)
+  expect(hintergrundVorbei('Stage 5 goes on.', ['y'], fest)).toBe(true)
+  expect(hintergrundVorbei('Stage 5 goes on.', ['r1', 'y'], fest)).toBe(false)
+  expect(hintergrundVorbei('One line.', ['x1'], reviewerFestlegen(start, ['x1']))).toBe(true)
+  expect(hintergrundVorbei('One line.', [], start)).toBe(true)
   // with the reviewer excepted a Next hint and the compaction go on, as without any agent
-  expect(autoSchritte(lage(WEITER, { agentenLaufen: andereAgenten(1, true) })).schritte.map(s => s.art)).toEqual(['modell'])
-  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(1, true), vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'compact'])
-  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(2, true) })).wartet).toBe('agenten')
+  expect(autoSchritte(lage(WEITER, { agentenLaufen: andereAgenten(['r1'], fest) })).schritte.map(s => s.art)).toEqual(['modell'])
+  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(['r1'], fest), vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'compact'])
+  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(['r1', 'y'], fest) })).wartet).toBe('agenten')
+  // M2: another agent at work when the recommendation comes: the review starts, the compaction waits
+  expect(autoSchritte(lage(`${PARALLEL}\n${COMPACT}`, { agentenLaufen: true }))).toEqual({
+    schritte: [{ art: 'review', stand: nachAntwort(null, `${PARALLEL}\n${COMPACT}`), befehl: ORDER_PARALLEL_EN }],
+    wartet: 'agenten',
+  })
+})
+
+test('parallel review: the field counts inside the block only', () => {
+  expect(reviewInfo(`Parallel: Yes, stage 5 could run beside it.\n\n${REVIEW.replace('- Commits:', '- Parallel: No\n- Commits:')}`)?.parallel).toBe(false)
+  expect(reviewInfo(`${REVIEW}\n\n- Parallel: Yes`)?.parallel).toBe(false)
 })
 
 test('the pause switch: kind and account read from the store; a value of an older panel is a pause for the internet', () => {
-  expect(pauseWert({ an: true, seit: 1 })).toEqual({ an: true, art: 'netz', konto: null })
-  expect(pauseWert({ an: true, seit: 1, art: 'konto', konto: ' c\n' })).toEqual({ an: true, art: 'konto', konto: 'c' })
-  expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', konto: null })
-  expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', konto: null })
-  expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', konto: null })
+  expect(pauseWert({ an: true, seit: 1 })).toEqual({ an: true, art: 'netz', konto: null, datei: null })
+  expect(pauseWert({ an: true, seit: 1, art: 'konto', konto: ' c\n', datei: 'C:/u/.claude-accounts/current' })).toEqual({ an: true, art: 'konto', konto: 'c', datei: 'C:/u/.claude-accounts/current' })
+  expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', konto: null, datei: null })
+  expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', konto: null, datei: null })
+  expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', konto: null, datei: null })
 })

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { CoreEngineInterface, ElementConstructor, Register, RenderChildren, SvgProps } from 'claude-code'
 
-import type { Hinweis, Modellwahl, Sprache, Vorher } from '../types'
+import type { Hinweis, Modellwahl, ReviewHintergrund, Sprache, Vorher } from '../types'
 
 // may-kit-panel — buttons above the prompt: "Model + Effort", "Review" and "Compact" (plus Live and ⚡).
 // "Model + Effort" follows a "**Next:**" hint (CLAUDE.md §3): a press runs the /compact the hint puts
@@ -174,6 +174,7 @@ const DE = {
     aus: 'Auto angehalten: ausgeschaltet',
     pause: 'Auto angehalten: Pause',
     review: 'Auto: Dieses Review wurde schon gestartet',
+    reviewRunde: 'Auto: Die Review-Runde endete nicht binnen 10 Minuten, nicht komprimiert. Der Knopf bleibt',
   },
   schrittLaeuftNoch: 'Ein Schritt läuft noch, danach nochmal',
   eskalation: (modell: string) => `Eskalation übernehmen: Problem prüfen und neu entscheiden (jetzt ${modell}).`,
@@ -206,6 +207,7 @@ const DE = {
     'Konto gewechselt, Pause vorbei. Dein früheres Thinking ist weg: Lies zuerst deine Notiz „Stand vor Kontowechsel“ (Plandatei oder deine letzte Antwort), dann mach da weiter. War ein Review unterbrochen, starte es für die noch nicht geprüften Commits neu.',
   kontoAnToast: 'Kontowechsel-Pause: Sessions sichern ihr Thinking. Wenn alle ihre Zeile Stand haben: claude-switch',
   kontoGewechselt: (k: string) => `Konto gewechselt (→ ${k}): Pause aufgehoben`,
+  kontoUmgestellt: 'Die Pause gilt jetzt dem Kontowechsel. Angehaltene Chats bekommen keinen neuen Auftrag; nach claude-switch lesen sie ihre letzte Antwort',
   kontoNichtLesbar: 'Kontowechsel-Pause an, aber die Kontodatei ist nicht lesbar: Pause nach claude-switch bitte von Hand aufheben',
   tippKonto:
     'Pause vor einem Kontowechsel, für alle Chats auf diesem Rechner: Jede laufende Runde sichert Stand und Überlegungen in einer Notiz und hält an. Sobald claude-switch das Konto gewechselt hat, geht es von selbst weiter.',
@@ -320,6 +322,7 @@ const EN: typeof DE = {
     aus: 'Auto stopped: switched off',
     pause: 'Auto stopped: pause',
     review: 'Auto: this review was already started',
+    reviewRunde: 'Auto: the review turn did not end within 10 minutes, nothing compacted. The button stays',
   },
   schrittLaeuftNoch: 'A step is still running, try again afterwards',
   eskalation: (modell: string) => `Take over the escalation: check the problem and decide anew (now ${modell}).`,
@@ -351,6 +354,7 @@ const EN: typeof DE = {
     'Account switched, pause over. Your earlier thinking is gone: first read your note "State before account switch" (plan file or your last answer), then carry on from there. If a review was cut off, start it again for the commits not yet reviewed.',
   kontoAnToast: 'Account-switch pause: sessions secure their thinking. Once each has its line of state: claude-switch',
   kontoGewechselt: (k: string) => `Account switched (→ ${k}): pause lifted`,
+  kontoUmgestellt: 'The pause is now for an account switch. Chats already stopped get no new order; after claude-switch they read their last answer',
   kontoNichtLesbar: 'Account-switch pause on, but the account file is not readable: please lift the pause by hand after claude-switch',
   tippKonto:
     'Pause before an account switch, for every chat on this machine: each running turn secures its state and reasoning in a note and stops. Once claude-switch has switched the account, the chats carry on by themselves.',
@@ -432,6 +436,12 @@ const gehoertZumWechsel = (befehl?: string) => befehl === 'compact' || befehl ==
 /** What a REVIEW RECOMMENDATION (or the former REVIEW-EMPFEHLUNG) asks for; null without one or without commits. */
 export type ReviewInfo = { shas: string[]; modell: string; effort: string; parallel: boolean }
 
+/** The REVIEW RECOMMENDATION block: from its marker up to the closing fence or the first blank line. */
+const reviewBlock = (antwort: string) => {
+  const ab = antwort.slice(Math.max(0, antwort.search(/REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG/)))
+  return ab.split(/```|\r?\n[ \t]*\r?\n/)[0] ?? ''
+}
+
 export function reviewInfo(antwort: string): ReviewInfo | null {
   if (!/REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG/.test(antwort) || !/(?:Opus review recommended|Opus-Review empfohlen):\s*(?:Yes|Ja)/i.test(antwort)) return null
   const zeile = antwort.match(/Commits:\s*([^\n]*)/)?.[1] ?? ''
@@ -442,8 +452,9 @@ export function reviewInfo(antwort: string): ReviewInfo | null {
     shas,
     modell: m?.[1] ?? 'Opus',
     effort: (m?.[2] ?? 'high').toLowerCase(),
-    // 2026-12-09: the next stage goes on while the review runs; without the field, No
-    parallel: /^[ \t]*-?[ \t]*Parallel:[ \t]*(?:Yes|Ja)\b/im.test(antwort),
+    // 2026-12-09: the next stage goes on while the review runs; without the field, No. Read in the block
+    // alone (up to its fence or a blank line): a "Parallel:" line elsewhere is prose
+    parallel: /^[ \t]*-?[ \t]*Parallel:[ \t]*(?:Yes|Ja)\b/im.test(reviewBlock(antwort)),
   }
 }
 
@@ -654,8 +665,12 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
   if (review?.reviewBefehl) {
     schritte.push({ art: 'review', stand: review, befehl: review.reviewBefehl })
     // a review in the background (2026-12-09) stands in nothing's way: the compaction of the same answer
-    // follows in the same chain, once the review's own turn has ended
-    if (review.parallel && review.compactBefehl) schritte.push({ art: 'compact', befehl: review.compactBefehl, weiter: !frage })
+    // follows in the same chain, once the review's own turn has ended. Another subagent at work holds it
+    // back, as without "Parallel" (review 2026-12-09, M2); the chain asks again after the review's turn.
+    if (review.parallel && review.compactBefehl) {
+      if (l.agentenLaufen) return { schritte, wartet: 'agenten' }
+      schritte.push({ art: 'compact', befehl: review.compactBefehl, weiter: !frage })
+    }
     return { schritte, wartet: null }
   }
   if (compact !== null) {
@@ -759,26 +774,45 @@ async function befehlSenden($: Dollar, text: string, s: Sperre, istRelease = fal
   }
 }
 
-/** How many subagents the main loop started are still at work. */
-async function agentenZahl($: Dollar): Promise<number> {
+/** The ids of the subagents the main loop started that are still at work. */
+async function laufendeAgenten($: Dollar): Promise<string[]> {
   const agenten = await $.agent.list().catch(() => [])
-  return agenten.filter(a => a.parentId === undefined && (a.status === 'pending' || a.status === 'running' || a.status === 'waiting')).length
+  return agenten.filter(a => a.parentId === undefined && (a.status === 'pending' || a.status === 'running' || a.status === 'waiting')).map(a => a.id)
 }
 
 /** Whether a subagent the main loop started is still at work. */
 async function agentenLaufen($: Dollar): Promise<boolean> {
-  return (await agentenZahl($)) > 0
+  return (await laufendeAgenten($)).length > 0
 }
 
 /**
- * Whether a subagent other than the review in the background works: with a review started with
- * "Parallel: Yes" exactly one running agent is taken for it (the list names no purpose), any more hold
- * compaction and switches back as before.
+ * The review in the background once its own turn has ended: the reviewer is what that turn started, the
+ * agents running now that did not run when the order went out (review 2026-12-09, M4: taking any single
+ * running agent for it let a long test run hold up nothing). Already known: unchanged.
  */
-export const andereAgenten = (zahl: number, hintergrund: boolean) => zahl - (hintergrund ? 1 : 0) > 0
+export function reviewerFestlegen(h: ReviewHintergrund, laufend: readonly string[]): ReviewHintergrund {
+  if (h.reviewer) return h
+  return { ...h, reviewer: laufend.filter(id => !(h.vorher ?? []).includes(id)) }
+}
 
-/** Whether an answer reports a review's result: the table, or no subagent left at work. Ends the background review. */
-export const hintergrundVorbei = (antwort: string, zahl: number) => meldetReview(antwort) || zahl === 0
+/**
+ * Whether a subagent other than the review in the background works: those are what holds compaction and
+ * switches back. While the review's own turn still runs (reviewer not yet known) one new agent is taken
+ * for it, the ones that ran before never.
+ */
+export function andereAgenten(laufend: readonly string[], h: ReviewHintergrund | null): boolean {
+  if (!h) return laufend.length > 0
+  if (h.reviewer) return laufend.some(id => !h.reviewer!.includes(id))
+  const vorher = h.vorher ?? []
+  return laufend.some(id => vorher.includes(id)) || laufend.filter(id => !vorher.includes(id)).length > 1
+}
+
+/** Whether the review in the background is over: its table came, or its reviewer runs no more (none started counts too). */
+export function hintergrundVorbei(antwort: string, laufend: readonly string[], h: ReviewHintergrund): boolean {
+  if (meldetReview(antwort)) return true
+  if (!h.reviewer) return laufend.length === 0
+  return !h.reviewer.some(id => laufend.includes(id))
+}
 
 /** Whether an answer carries something the row acts on: a review recommendation, a compact or switch hint, a review's result table. */
 const traegtHinweis = (text: string) =>
@@ -851,7 +885,10 @@ async function reviewAbschicken($: Dollar, stand: Hinweis, befehl: string, spr: 
   const t = TEXTE[spr]
   const parallel = stand.parallel === true && startetParallelReview(befehl)
   await update($, hinweis, (): Hinweis | null => (parallel ? nachParallelStart(stand) : { ...stand, phase: 'review-laeuft' })).catch(() => undefined)
-  if (parallel) await update($, reviewHintergrund, () => ({ befehl, seit: Date.now() })).catch(() => undefined)
+  if (parallel) {
+    const vorher = await laufendeAgenten($)
+    await update($, reviewHintergrund, (): ReviewHintergrund => ({ befehl, seit: Date.now(), vorher })).catch(() => undefined)
+  }
   const zuruecknehmen = async () => {
     await zurueck($, stand)
     if (parallel) await update($, reviewHintergrund, () => null).catch(() => undefined)
@@ -878,32 +915,34 @@ async function reviewAbschicken($: Dollar, stand: Hinweis, befehl: string, spr: 
 // Released by turn.complete a moment after the turn's end, or by the time limit. Module variables: a reload
 // starts them over, and the chain they belonged to ends with it.
 const RUNDE_MS = 10 * 60_000
-let rundenWarter: Array<(beendet: boolean) => void> = []
-function rundeAbwarten($: Dollar, ms = RUNDE_MS): Promise<boolean> {
+/** How the awaited turn ended: with an answer, interrupted or failed (review 2026-12-09, M1), or not within the time. */
+export type RundenEnde = 'antwort' | 'abbruch' | 'zeit'
+let rundenWarter: Array<(ende: RundenEnde) => void> = []
+function rundeAbwarten($: Dollar, ms = RUNDE_MS): Promise<RundenEnde> {
   return new Promise(resolve => {
     let fertig = false
-    const einmal = (beendet: boolean) => {
+    const einmal = (ende: RundenEnde) => {
       if (fertig) return
       fertig = true
       rundenWarter = rundenWarter.filter(w => w !== einmal)
-      resolve(beendet)
+      resolve(ende)
     }
     rundenWarter.push(einmal)
     try {
-      $.clock.after(ms, () => einmal(false))
+      $.clock.after(ms, () => einmal('zeit'))
     } catch {
-      einmal(false)
+      einmal('zeit')
     }
   })
 }
 /** Called at a turn's end of the main loop: the waiting chains go on a moment later, once the turn has wound up. */
-function rundenWarterWecken($: Dollar) {
+function rundenWarterWecken($: Dollar, ende: RundenEnde) {
   if (rundenWarter.length === 0) return
   const alle = rundenWarter
   try {
-    $.clock.after(AUTO_START_MS, () => alle.forEach(w => w(true)))
+    $.clock.after(AUTO_START_MS, () => alle.forEach(w => w(ende)))
   } catch {
-    alle.forEach(w => w(true))
+    alle.forEach(w => w(ende))
   }
 }
 
@@ -1157,6 +1196,9 @@ let rundeBei = 0
  */
 type Halt = (auftrag?: boolean) => Promise<boolean>
 export type AutoAbbruch = 'person' | 'runde' | 'aus' | 'pause'
+// Counts the pauses begun (review 2026-12-09, L4): a pause that began and ended while a chain waited sends
+// its own order to go on; the chain must not act beside it.
+let pauseFolge = 0
 const AUTO_START_MS = 250
 
 // Bounds for auto mode, counted from the person's last own prompt: a model that answers every order
@@ -1226,7 +1268,13 @@ export async function autoAusfuehren(
         // a review in the background: what follows (its compaction) waits for the end of the review's own
         // turn; if that turn ends asking the person something, the compaction sends no order to go on
         if (s.stand.parallel && startetParallelReview(s.befehl)) {
-          if (!(await rundeAbwarten($))) return
+          const ende = await rundeAbwarten($)
+          // interrupted or failed: the review may never have started, the person decides (as at any turn's end)
+          if (ende === 'abbruch') return $.ui.toast(t.autoNicht(t.autoGrund.abbruch))
+          if (ende === 'zeit') return $.ui.toast(t.autoHalt.reviewRunde)
+          // M2: a subagent other than the reviewer holds the compaction back, as without "Parallel"
+          const h = await read($, reviewHintergrund).catch(() => null)
+          if (andereAgenten(await laufendeAgenten($), h)) return $.ui.toast(t.autoHalt.agenten)
           nachReviewFrage = await letzteAntwort($).then(offeneFrage, () => true)
         }
       } else if (s.art === 'compact') {
@@ -1260,10 +1308,11 @@ type AutoPlan = { schritte: AutoSchritt[]; wartet: AutoWartet }
 function ketteStarten($: Dollar, plan: AutoPlan, spr: Sprache) {
   const stand = personBei
   const standAndere = andereBei
+  const standPause = pauseFolge
   const abbruch = async (auftrag = true): Promise<AutoAbbruch | null> => {
     if (personBei !== stand) return 'person'
     if (andereBei !== standAndere) return 'runde'
-    if (pauseAn && auftrag) return 'pause'
+    if ((pauseAn || pauseFolge !== standPause) && auftrag) return 'pause'
     // unreadable: off, the chain stops rather than acting on a guess
     return (await read($, auto).catch(() => false)) ? null : 'aus'
   }
@@ -1296,8 +1345,9 @@ let pauseAn = false
 // without `art` (an older panel on this machine) is "netz".
 export type PauseArt = 'netz' | 'konto'
 let pauseArt: PauseArt = 'netz'
-/** The account file's content when the account-switch pause began; null when unreadable. */
+/** The account file's content when the account-switch pause began, and the file; null when unreadable. */
 let pauseKonto: string | null = null
+let pauseDatei: string | null = null
 /** The main loop's running turn, and whether the pause order is in it (sent into it, or the turn it started). */
 let laufend: { turnId: string; gewarnt: boolean } | null = null
 /** This chat was stopped by the pause: what it carries on with afterwards (a held chain, else the order to go on), and after which kind of pause. */
@@ -1315,22 +1365,29 @@ let pauseAngewandt = 0
 const istPauseBefehl = (text: string) => [DE.pauseBefehl, EN.pauseBefehl, DE.kontoBefehl, EN.kontoBefehl].includes(text)
 
 /** The store's pause switch as read: on or off, its kind, and the account it began on. */
-export function pauseWert(w: unknown): { an: boolean; art: PauseArt; konto: string | null } {
-  const o = (typeof w === 'object' && w !== null ? w : {}) as { an?: unknown; art?: unknown; konto?: unknown }
-  return { an: o.an === true, art: o.art === 'konto' ? 'konto' : 'netz', konto: typeof o.konto === 'string' && o.konto.trim() ? o.konto.trim() : null }
+export function pauseWert(w: unknown): { an: boolean; art: PauseArt; konto: string | null; datei: string | null } {
+  const o = (typeof w === 'object' && w !== null ? w : {}) as { an?: unknown; art?: unknown; konto?: unknown; datei?: unknown }
+  const text = (x: unknown) => (typeof x === 'string' && x.trim() ? x.trim() : null)
+  return { an: o.an === true, art: o.art === 'konto' ? 'konto' : 'netz', konto: text(o.konto), datei: text(o.datei) }
 }
 
 /**
  * The account claude-switch has active: `current` in its store (`CLAUDE_SWITCH_STORE`, else
  * `~/.claude-accounts`), trimmed; null when unreadable or empty, which never counts as a switch.
  */
-async function kontoLesen($: Dollar): Promise<string | null> {
+async function kontoDateiPfad($: Dollar): Promise<string | null> {
   const lesen = (p: Promise<string | undefined>) => p.then(w => (w && w.trim() ? w.trim() : null), () => null)
   const eigen = await lesen($.env.get('CLAUDE_SWITCH_STORE'))
   const heim = eigen ? null : ((await lesen($.env.get('USERPROFILE'))) ?? (await lesen($.env.get('HOME'))))
   const ordner = eigen ?? (heim ? `${heim.replace(/[\\/]+$/, '')}/.claude-accounts` : null)
-  if (!ordner) return null
-  return $.fs.read(`${ordner}/current`).then(t => String(t).trim() || null, () => null)
+  return ordner ? `${ordner.replace(/[\\/]+$/, '')}/current` : null
+}
+
+/** The account in the file: `datei` as the pause names it (review 2026-12-09, L6: one file for every chat), else this process's own. */
+async function kontoLesen($: Dollar, datei?: string | null): Promise<string | null> {
+  const pfad = datei ?? (await kontoDateiPfad($))
+  if (!pfad) return null
+  return $.fs.read(pfad).then(t => String(t).trim() || null, () => null)
 }
 
 /**
@@ -1340,7 +1397,7 @@ async function kontoLesen($: Dollar): Promise<string | null> {
  */
 async function kontoPruefen($: Dollar) {
   if (!pauseAn || pauseArt !== 'konto' || pauseKonto === null) return
-  const jetzt = await kontoLesen($)
+  const jetzt = await kontoLesen($, pauseDatei)
   if (jetzt === null || jetzt === pauseKonto) return
   // still the pause this chat knows (not lifted, nor begun anew meanwhile)
   const w = pauseWert(await $.store.get(PAUSE_KEY).catch(() => undefined))
@@ -1385,6 +1442,7 @@ async function pauseLesen($: Dollar, amEnde = false) {
   if (an) {
     pauseArt = wert.art
     pauseKonto = wert.konto
+    pauseDatei = wert.datei
   }
   // the transition first, before any wait: a read at the same moment then sees it done
   if (an && !warAn) await pauseBeginnt($, amEnde)
@@ -1409,6 +1467,7 @@ function pauseWarnen($: Dollar): boolean {
 }
 
 async function pauseBeginnt($: Dollar, amEnde: boolean) {
+  pauseFolge++
   pauseUebernommen = false
   weiterNachRunde = null
   if (!amEnde && pauseWarnen($)) return
@@ -1765,7 +1824,10 @@ export const register: Register = on => {
       // typed or sent: the review runs in the background, the row moves on to the compaction (the panel's own
       // start has done both already, this changes nothing then)
       await update($, hinweis, (alt): Hinweis | null => (alt && alt.phase === 'review' ? nachParallelStart(alt) : alt)).catch(() => undefined)
-      if ((await read($, reviewHintergrund).catch(() => null)) === null) await update($, reviewHintergrund, () => ({ befehl: e.text, seit: Date.now() })).catch(() => undefined)
+      if ((await read($, reviewHintergrund).catch(() => null)) === null) {
+        const vorher = await laufendeAgenten($)
+        await update($, reviewHintergrund, (): ReviewHintergrund => ({ befehl: e.text, seit: Date.now(), vorher })).catch(() => undefined)
+      }
     } else if (startetReview(e.text, e.command?.name)) {
       await update($, hinweis, (alt): Hinweis | null => (alt && alt.phase === 'review' ? { ...alt, phase: 'review-laeuft' } : alt)).catch(() => undefined)
     }
@@ -1819,15 +1881,22 @@ export const register: Register = on => {
         await umgebungLesen($).catch(() => undefined)
         const spr = await read($, sprache)
         const alt = await read($, hinweis)
-        const zahl = await agentenZahl($)
-        const laufen = zahl > 0
+        const ids = await laufendeAgenten($)
+        const laufen = ids.length > 0
         const { antwort, inRunde } = await rundeLesen($)
         gelesen = antwort
-        // a review in the background ends with its result table, or once no subagent works any more
-        let hintergrund = (await read($, reviewHintergrund).catch(() => null)) !== null
-        if (hintergrund && hintergrundVorbei(inRunde, zahl)) {
-          await update($, reviewHintergrund, () => null).catch(() => undefined)
-          hintergrund = false
+        // A review in the background: the first turn's end after its order is its own turn's, which started the
+        // reviewer; it ends with its result table, or once its reviewer runs no more.
+        let hintergrund = await read($, reviewHintergrund).catch(() => null)
+        if (hintergrund) {
+          const jetzt = reviewerFestlegen(hintergrund, ids)
+          if (hintergrundVorbei(inRunde, ids, jetzt)) {
+            await update($, reviewHintergrund, () => null).catch(() => undefined)
+            hintergrund = null
+          } else if (jetzt !== hintergrund) {
+            await update($, reviewHintergrund, () => jetzt).catch(() => undefined)
+            hintergrund = jetzt
+          }
         }
         const neu = nachAntwort(alt, antwort, alt?.phase === 'review-laeuft' && laufen, spr)
         const wahlAlt = await read($, modellwahl)
@@ -1848,7 +1917,7 @@ export const register: Register = on => {
           else if (sperre() !== null) grund = 'sperre'
           else {
             // a review in the background holds up neither compaction nor a switch; any other subagent does
-            const andere = andereAgenten(zahl, hintergrund)
+            const andere = andereAgenten(ids, hintergrund)
             const plan = autoSchritte({ antwort, schluss: e.answer, alt, neu, wahl: wahlNeu, vorher: await read($, vorher), agentenLaufen: andere })
             const mitSchritt = plan.schritte.length > 0
             grund = !mitSchritt ? (plan.wartet ?? 'nichts') : pauseAn || warGewarnt ? 'pause' : 'ok'
@@ -1873,7 +1942,8 @@ export const register: Register = on => {
         }
         // The daily update, one store read when nothing is due; not awaited, git may take a while. Not
         // beside a chain: after a pull the module reloads and would cut the chain off in the middle.
-        if (!kette) void pflegen($, spr, false).catch(() => undefined)
+        // nor beside a chain that waits for this turn's end (review 2026-12-09, L3)
+        if (!kette && !schrittLaeuft()) void pflegen($, spr, false).catch(() => undefined)
       } catch {
         // reading the transcript failed: keep the buttons as they were
       }
@@ -1881,7 +1951,7 @@ export const register: Register = on => {
       // the answer read, weiterMachen reads it itself
       if (nachPause && !kette) void weiterMachen($, nachPause, gelesen).catch(() => undefined)
       // a chain that waited for this turn to end (the compaction after a review in the background)
-      rundenWarterWecken($)
+      rundenWarterWecken($, e.reason === 'answer' ? 'antwort' : 'abbruch')
     }
     return next(e)
   })
@@ -1984,7 +2054,10 @@ export const register: Register = on => {
       const befehl = compactBefehl ?? compactAus(antwort)
       // Not awaited: a press has 10 s, a compaction takes longer (2026-11-03 "ui.press hook
       // skipped: ran past its 10s budget"). The engine lets work a press leaves running finish.
-      void komprimieren($, befehl, s, spr, gehtWeiter(antwort, wahl !== null))
+      // after a review in the background the last answer is its one-line turn: the compact hint that is due
+      // stood beside the recommendation, and the next stage goes on after it (review 2026-12-09, L5)
+      const nachParallel = compactDran && stand?.parallel === true && wahl === null && !offeneFrage(antwort)
+      void komprimieren($, befehl, s, spr, gehtWeiter(antwort, wahl !== null) || nachParallel)
     }
 
     // As with the review: nothing stored, the press reads the last answer itself.
@@ -2082,9 +2155,11 @@ export const register: Register = on => {
           await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'konto' })
           $.ui.toast(t.pauseAusToast)
         } else {
-          const konto = await kontoLesen($)
-          await $.store.set(PAUSE_KEY, { an: true, seit: Date.now(), art: 'konto', ...(konto ? { konto } : {}) })
-          $.ui.toast(konto ? t.kontoAnToast : t.kontoNichtLesbar)
+          const datei = await kontoDateiPfad($)
+          const konto = await kontoLesen($, datei)
+          await $.store.set(PAUSE_KEY, { an: true, seit: Date.now(), art: 'konto', ...(konto && datei ? { konto, datei } : {}) })
+          // a pause for the internet turned into this one sends no second order: no note gets written (L7)
+          $.ui.toast(!konto ? t.kontoNichtLesbar : pauseJetzt ? t.kontoUmgestellt : t.kontoAnToast)
         }
       } catch (err) {
         return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
@@ -2092,6 +2167,8 @@ export const register: Register = on => {
       void pauseLesen($).catch(() => undefined)
     }
     const hintergrundAbhaken = () => {
+      // the second press of the double click that started it (review 2026-12-09, L1)
+      if (doppelklick('review')) return
       void update($, reviewHintergrund, () => null).catch(() => undefined)
       $.ui.toast(t.reviewErledigt)
     }
@@ -2101,7 +2178,7 @@ export const register: Register = on => {
     const tipps: Array<[string, string]> = [
       ['modell', wahl && wahlName ? t.tipp.modellMit(wahlName, wahl.compactOffen, wahl.plan, wahl.planung) : t.tipp.modellOhne],
       ['zurueck', t.tipp.zurueck(vorherName)],
-      ['review', hintergrundJetzt ? t.tipp.reviewHintergrund : reviewLaeuft ? t.tipp.reviewLaeuft : t.tipp.review],
+      ['review', reviewDran ? t.tipp.review : reviewLaeuft ? t.tipp.reviewLaeuft : hintergrundJetzt ? t.tipp.reviewHintergrund : t.tipp.review],
       ['compact', laeuftCompact ? t.tipp.compactLaeuft : t.tipp.compact],
       ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
       ['pause', pauseJetzt ? t.tippPauseAn : t.tippPauseAus],
@@ -2161,10 +2238,12 @@ export const register: Register = on => {
         {zurueckZu ? mitTipp('zurueck', <Button key="zurueck" label={`↺ ${vorherName}`} variant="secondary" onPress={zurueckDruecken} />) : null}
         {mitTipp(
           'review',
-          hintergrundJetzt ? (
-            laedt('review', t.reviewHintergrund, hintergrundAbhaken)
-          ) : reviewLaeuft ? (
+          // a review that is due comes first, then one running in the foreground, then the one in the
+          // background (review 2026-12-09, M3: the spinner hid a new recommendation)
+          !reviewDran && reviewLaeuft ? (
             laedt('review', t.reviewLaeuft, reviewAbhaken)
+          ) : !reviewDran && hintergrundJetzt ? (
+            laedt('review', t.reviewHintergrund, hintergrundAbhaken)
           ) : (
             <Button
               key="review"

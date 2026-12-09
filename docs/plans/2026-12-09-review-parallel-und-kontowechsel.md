@@ -165,3 +165,15 @@ Kleine technische Abweichungen vom Plan, Architektur unverändert:
 - **Shape `hinweis-3`:** Ein unter `hinweis-2` gespeicherter Hinweis liest sich nach dem Update als `null`. Die Knöpfe lesen dann die letzte Antwort selbst. `parallel` ist optional und steht nur bei `Parallel: Yes` im Objekt.
 - **`kontoNichtLesbar`** sagt zusätzlich, dass die Pause trotzdem an ist.
 - **`pauseFortsetzen`** hat den Satz zum unterbrochenen Review bekommen. Die Pause verweigert die Werkzeuge jedes Subagenten, auch eines normalen Reviewers.
+
+## Review-Befunde e803c5c (2026-12-09, Opus high)
+
+Kein Critical/High. Behoben:
+- **Reviewer an der Agenten-ID erkannt (M4):** `reviewHintergrund` merkt sich die Agenten, die vor dem Auftrag liefen (`vorher`). Am Ende der Review-Runde merkt es sich die Agenten, die diese Runde gestartet hat (`reviewer`). `andereAgenten` und `hintergrundVorbei` rechnen mit diesen IDs, nicht mehr mit der Zahl der laufenden Agenten.
+- **Abgebrochene Review-Runde (M1):** Eine Review-Runde, die mit Escape oder einem Fehler endet, beendet die Kette. **Zeitgrenze (L2):** Läuft die Wartezeit ab, kommt ein Toast. **Anderer Agent (M2):** Läuft ein anderer Agent, hält er das Komprimieren an, vor und nach der Review-Runde. **Pause während der Wartezeit (L4):** Eine Pause, die beginnt, während die Kette wartet, beendet die Kette (`pauseFolge`).
+- **Fälliges Review vor dem Hintergrund-Spinner (M3):** Ein fälliges Review steht vor dem Spinner. **Doppelklick (L1):** Der Spinner hat einen Doppelklick-Schutz. **Komprimieren von Hand (L5):** Danach geht der Weiter-Auftrag raus.
+- **Tägliches Update (L3):** Es läuft nicht neben einer wartenden Kette.
+- **Kontodatei (L6):** Der Pfad steht im Pausenwert (`datei`), alle Chats lesen dieselbe Datei. **Umstell-Toast (L7):** Er sagt, dass kein neuer Auftrag kommt.
+- **Parallel-Feld (L8):** Es zählt nur im Block. **Doku (L9):** README und CLAUDE.md §3a korrigiert.
+
+Bekannte Grenze: Startet die Review-Runde selbst weitere Agenten, gelten alle als Reviewer.
