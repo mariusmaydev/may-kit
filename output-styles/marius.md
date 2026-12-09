@@ -97,10 +97,11 @@ REVIEW RECOMMENDATION
 - Model / Effort: Opus / high
 - Reasoning: …
 - Check in particular: …
+- Parallel: No
 - Commits: 3f2a1b9 7c0d4e2
 ```
 
-`Commits:` names only this session's own commits (CLAUDE.md §5). It is started with "Start review" (the review button of the `may-kit-panel` mod sends the order directly); a subagent then checks exactly those commits and the session fixes the findings.
+`Commits:` names only this session's own commits (CLAUDE.md §5). It is started with "Start review" (the review button of the `may-kit-panel` mod sends the order directly); a subagent then checks exactly those commits and the session fixes the findings. `Parallel: Yes` only where CLAUDE.md §5 allows it: the review then runs in the background, the compaction hint of the same answer applies, and the next stage goes on until the result comes.
 
 **Result of a review** — a table `Finding | Result` with "fixed", "discarded: <reason>" or "foreign: <session>", then the checks.
 

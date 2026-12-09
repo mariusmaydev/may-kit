@@ -67,10 +67,11 @@ A Claude Code mod that reads the last answer after every turn and highlights the
 |---|---|---|
 | **Model + Effort** | always; highlighted after a `**Next:**` hint | runs the hint's `/compact` (if any), `/model`, `/effort`, then sends the order to carry out the plan |
 | **↺** | after a switch | restores the model and effort from before the first switch |
-| **Review** | always; highlighted after a `REVIEW RECOMMENDATION` | sends *"Start review"* with the recommended commits; a subagent reviews, the session fixes |
+| **Review** | always; highlighted after a `REVIEW RECOMMENDATION` | sends *"Start review"* with the recommended commits; a subagent reviews, the session fixes. With `Parallel: Yes` in the block the review runs in the background, see below |
 | **Compact** | always; highlighted after a compact hint | compacts with the instructions from the last `/compact` line; pressed right after a compact hint, it then sends the order to continue (not while a model switch is pending) |
 | **Auto** | always; highlighted = on | auto mode, for this chat only: after each answer the panel presses the due button itself, see below |
 | **⏸** | always; highlighted *▶ Resume* = paused | pause for **every chat on this machine**, e.g. before the internet goes: running turns secure their state and stop, see below; *▶ Resume* lifts it |
+| **⇄** | always; highlighted = account-switch pause | the same pause before switching the Claude account with `claude-switch`: each turn also writes a note of its state and reasoning, and the pause ends by itself once the account changed, see below |
 | **Live** | if the repo has `scripts/merge.ps1` | sends *"Release to production"*; the project's `CLAUDE.md` defines what that means |
 | **⚡** | if the repo has `.claude/working-mode` | toggles careful mode and fast mode for all sessions |
 | **🏋** | if the repo has `.claude/hooks/sperren.mjs` | switches the session lock "schwerlast" (type check, full tests: one session at a time) off or on **for this machine only**, by writing the untracked `.claude/sperren.local` itself; highlighted = lock off |
@@ -83,11 +84,11 @@ While a review, compaction or release runs, a spinner stands in for the button; 
 - **Down:** a `**Next:**` hint runs its `/compact`, `/model` and `/effort` and sends the order to carry out the task.
 - **Before a planning:** a `**Next:**` hint with the line `Phase: planning` switches the same way, mostly up, and sends the order to plan instead. Back on the model from before the first switch, "↺" has nothing left to restore.
 - **Up:** where a stage ends on the switched model (a review recommendation, a compact hint), the model and effort from before come back, ahead of review and compaction. A question in between or a plain result leaves the work where it is. An `OPUS ESCALATION RECOMMENDED` goes back up with an order to take it over.
-- **Review:** a `REVIEW RECOMMENDATION` with commits starts the review.
+- **Review:** a `REVIEW RECOMMENDATION` with commits starts the review. With `Parallel: Yes` the compact hint of the same answer follows once the review's own turn has ended, and the order to continue goes out: the next stage runs while the reviewer works.
 - **Compact:** a compact hint compacts with its instructions and then sends the order to continue.
 - **Yours:** plan approval, the release and the working mode are never automatic. An answer that asks you something holds the model switch back, and a toast says so; a compact hint still compacts, but no order to continue follows: the chat waits for your answer. Any question mark that ends a sentence counts, wherever it stands (prose, list, table); a question the answer puts to itself therefore holds a step back too. An `**Open:**` that only notes what is pending does not.
 - **You come first:** a prompt you type into the turn or while a step runs stops what auto mode was about to do, and so do `/model`, `/effort`, `/compact` typed by you, a notification that comes in meanwhile, and switching "Auto" off. While a step runs, the other buttons answer with a toast instead of starting a second one.
-- **Bounds:** the same switch recommended twice in a row pauses it, and so do 30 orders without a prompt of your own. While a subagent still works, the model is not switched and nothing is compacted (a review still starts, on the model that is running); such a step is skipped, not made up for later: the toast says so and the button stays.
+- **Bounds:** the same switch recommended twice in a row pauses it, and so do 30 orders without a prompt of your own. While a subagent still works, the model is not switched and nothing is compacted (a review still starts, on the model that is running; a review in the background holds up nothing); such a step is skipped, not made up for later: the toast says so and the button stays.
 - **Why not:** when an answer carries a hint and auto mode does nothing, a toast says why (you wrote into the turn, a step still runs, the turn was interrupted or ended without text, the hint leads to no step). Each such turn's end is also logged in the panel's store on this machine, the last 50: `node tools/auto-analyse.cjs protokoll` prints them, `node tools/auto-analyse.cjs transkripte` reads what the transcripts show.
 
 **Pause.** "⏸" switches a pause for every chat on this machine, for when you have to break off or the internet is about to go. It is soft: nothing is cut off the way Escape does.
@@ -97,6 +98,14 @@ While a review, compaction or release runs, a spinner stands in for the button; 
 - A chat you write to during the pause is yours until it ends: no order, no refused subagents, nothing afterwards. A resting chat gets no order; one a notification wakes during the pause is told of it.
 - *▶ Resume* lifts the pause. Only the chats it stopped carry on, and not one you wrote to meanwhile; a step of auto mode the pause held runs then. A chat whose last answer asks you something waits for your answer instead.
 - Every chat reads the switch every 2 seconds. The pause order needs Claude Code 2.1.337 or later (the VS Code extension updates itself); older versions only hold auto mode and subagents.
+
+**Account switch.** "⇄" is the same pause for when you switch the Claude account with `claude-switch`: the thinking of a running session is gone after the switch, only the chat and the files stay.
+
+- A running turn gets one order: stop as with "⏸", and before ending write a note "State before account switch" into the plan file (or as its answer): what is done, what it was at, its hypotheses and why, discarded paths, open decisions, the next step.
+- Wait until every chat has written its line of state, then run `claude-switch`. The panel reads `~/.claude-accounts/current` (or `$CLAUDE_SWITCH_STORE/current`) every 2 seconds and lifts the pause by itself once it names another account; the stopped chats then carry on, reading their note first.
+- Pressed during a "⏸" pause, "⇄" turns it into an account-switch pause without a second order. Pressed during an account-switch pause, it lifts it by hand, as does *▶ Resume*; so does an unreadable account file, which never counts as a switch.
+
+**Review in the background.** A `REVIEW RECOMMENDATION` may carry `- Parallel: Yes` (global `CLAUDE.md` §5: only when the next stage touches none of the reviewed files and builds on none of their new interfaces, and never for auth or security). The order then says *"Start review (parallel)"*: the session starts the reviewer and ends its turn at once, the row shows *Review in background* beside a free Compact button, and the next stage goes on. When the result comes, the session finishes its current step, fixes Low and Medium findings and commits them separately; Critical or High findings go into the plan as an escalation. A block without the field reviews as before.
 
 The panel speaks the language of your `language` setting: German buttons, messages and orders for `german`, English for everything else. German orders are *"Review starten"*, *"Release nach production"* and *"Modus schnell"* / *"Modus sorgfältig"*; the older German markers (`**Weiter:**`, `REVIEW-EMPFEHLUNG`, `.claude/arbeitsmodus`) are still recognised.
 

@@ -31,10 +31,11 @@ The buttons depend on the project:
 |---|---|---|
 | Model + Effort | always; highlighted after a `**Next:**` hint | runs `/compact` (if named), `/model` and `/effort` and sends the order to implement (§3) |
 | ↺ | after a switch | restores the model and effort from before the first switch |
-| Review | always | sends "Start review" with the commits of the last REVIEW RECOMMENDATION (global `CLAUDE.md` §5) |
+| Review | always | sends "Start review" with the commits of the last REVIEW RECOMMENDATION (global `CLAUDE.md` §5); with `Parallel: Yes` the review runs in the background (README, "Review in the background") |
 | Compact | always | compacts with the instruction of the last `/compact` hint (§3a); right after such a hint it then sends the order to continue |
 | Auto | always | auto mode for this chat: after each answer the panel presses the due button itself (README, "Auto mode") |
 | ⏸ | always | pause for every chat on this machine: running turns secure their state and stop; "▶ Resume" lifts it (README, "Pause") |
+| ⇄ | always | pause before a `claude-switch` account switch: turns also write a note of their state and reasoning; ends by itself once the account changed (README, "Account switch") |
 | Live | `scripts/merge.ps1` exists | sends "Release to production"; the project's `CLAUDE.md` has to describe what that means |
 | ⚡ | `.claude/working-mode` exists | sends "Mode fast" / "Mode careful"; grey = careful, yellow = fast |
 | ? | always | opens the explanations |

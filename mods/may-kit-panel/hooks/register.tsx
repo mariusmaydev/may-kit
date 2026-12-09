@@ -20,7 +20,12 @@ import type { Hinweis, Modellwahl, Sprache, Vorher } from '../types'
 // own texts and the orders it sends follow the `language` setting (German → "de", else "en").
 
 // The state scan needs string literals here, not a constant.
-const hinweis = atom({ plugin: 'may-kit-panel', key: 'hinweis' } as const, null, { shape: 'hinweis-2' })
+// hinweis-3 (2026-12-09): the field `parallel`; a value stored under hinweis-2 reads as null, the buttons
+// then read the last answer themselves
+const hinweis = atom({ plugin: 'may-kit-panel', key: 'hinweis' } as const, null, { shape: 'hinweis-3' })
+// A review started with "Parallel: Yes" (2026-12-09): it runs in the background, beside the row's phase.
+// Not kept past a reload: the spinner is ticked off by hand as any other.
+const reviewHintergrund = atom({ plugin: 'may-kit-panel', key: 'reviewHintergrund' } as const, null)
 const komprimiert = atom({ plugin: 'may-kit-panel', key: 'komprimiert' } as const, false)
 const modellwahl = atom({ plugin: 'may-kit-panel', key: 'modellwahl' } as const, null)
 const vorher = atom({ plugin: 'may-kit-panel', key: 'vorher' } as const, null)
@@ -42,7 +47,8 @@ const sprache = atom({ plugin: 'may-kit-panel', key: 'sprache' } as const, 'en')
 // a new chat starts with it off. The store key "auto" of the machine-wide switch before is read no more.
 const auto = atom({ plugin: 'may-kit-panel', key: 'auto' } as const, false)
 // Pause (2026-12-05): one switch for every chat on this machine, in the store under PAUSE_KEY; this
-// atom is its copy for the row.
+// atom is its copy for the row: false, or the kind of pause ("netz" before the internet goes, "konto"
+// before an account switch, since 2026-12-09).
 const pause = atom({ plugin: 'may-kit-panel', key: 'pause' } as const, false)
 const PAUSE_KEY = 'pause'
 
@@ -65,6 +71,7 @@ const DE = {
   compact: 'Komprimieren',
   live: 'Live',
   reviewLaeuft: 'Review läuft',
+  reviewHintergrund: 'Review im Hintergrund',
   compactLaeuft: 'Komprimiere',
   liveLaeuft: 'Live läuft',
   hilfeZu: '? schließen',
@@ -94,6 +101,8 @@ const DE = {
   planen: (modell: string, effort: string) => `Planen (jetzt ${modell} ${effort}).`,
   reviewStarten: (shas: string, modell: string, effort: string) =>
     `Review starten: Commits ${shas}, Subagent ${modell}/${effort}. Befunde in deinen Dateien beheben, testen, committen.`,
+  reviewStartenParallel: (shas: string, modell: string, effort: string) =>
+    `Review starten (parallel): Commits ${shas}, Subagent ${modell}/${effort}, im Hintergrund. Warte nicht darauf, beende die Runde mit einer Zeile. Kommt das Ergebnis: Low/Medium in deinen Dateien beheben und getrennt committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).`,
   weiter: 'Komprimiert. Weiter mit dem nächsten Abschnitt.',
   release: 'Release nach production',
   modusSchnell: 'Modus schnell',
@@ -104,6 +113,7 @@ const DE = {
     modellOhne: 'Stellt Modell und Effort nach dem letzten „Weiter:“-Hinweis um: /compact (falls genannt), /model, /effort, dann der Auftrag zur Umsetzung.',
     zurueck: (vorher: string | null) => `Stellt Modell und Effort zurück auf ${vorher ?? 'den Stand vor dem ersten Wechsel'}. Schickt keinen Auftrag.`,
     reviewLaeuft: 'Das Review läuft. Ein Klick hakt es von Hand ab.',
+    reviewHintergrund: 'Das Review läuft im Hintergrund, die Arbeit geht weiter, Komprimieren ist frei. Ein Klick hakt es von Hand ab.',
     review: 'Schickt „Review starten“ mit den Commits der letzten REVIEW-EMPFEHLUNG: ein Subagent prüft, die Session behebt, testet und committet.',
     compactLaeuft: 'Komprimiert gerade. Ein Klick setzt die Anzeige zurück.',
     compact:
@@ -176,7 +186,7 @@ const DE = {
     'Pause: Ich muss unterbrechen, gleich ist vielleicht das Internet weg. Beginne keinen neuen Schritt. Bring nur die angefangene Änderung in einen sauberen Zustand, committe deine fertigen eigenen Änderungen (`git commit --only`) oder notiere den Stand im Plan, und beende die Runde mit einer Zeile Stand.',
   pauseZeile: 'may-kit: PAUSE ist an. Beginne nichts Neues; sichere höchstens den Stand und beende die Runde mit einer Zeile Stand.',
   pauseAgent: 'may-kit: PAUSE. Keine weiteren Werkzeugaufrufe; melde knapp, was fertig und was offen ist, und beende dich.',
-  pauseFortsetzen: 'Pause vorbei. Mach da weiter, wo du aufgehört hast.',
+  pauseFortsetzen: 'Pause vorbei. Mach da weiter, wo du aufgehört hast. War ein Review unterbrochen, starte es für die noch nicht geprüften Commits neu.',
   pauseAnToast: 'Pause für alle Chats: laufende Runden kommen zum Halt',
   pauseAusToast: 'Pause aufgehoben',
   pauseWeiter: 'Pause vorbei: dieser Chat macht weiter',
@@ -186,6 +196,20 @@ const DE = {
     'Pause an, für alle Chats auf diesem Rechner: Laufende Runden sichern ihren Stand und halten an, Subagenten hören auf, Auto ruht. Klick hebt die Pause auf; nur die angehaltenen Chats machen dann weiter.',
   tippPauseAus:
     'Pause für alle Chats auf diesem Rechner, etwa bevor das Internet weg ist: Jede laufende Runde sichert ihren Stand und hält am nächsten sicheren Punkt an. Nichts wird hart abgebrochen.',
+  // the account-switch pause (2026-12-09): the same mechanics, its own orders
+  kontoBefehl:
+    'Pause für einen Kontowechsel: Gleich wechselt das Claude-Konto. Dein Thinking aus dieser Session ist danach weg, nur Chat und Dateien bleiben. Beginne keinen neuen Schritt. Bring die angefangene Änderung in einen sauberen Zustand und committe deine fertigen eigenen Änderungen (`git commit --only`). Schreib dann unter der Überschrift „Stand vor Kontowechsel“ in die Plandatei, oder ohne Plandatei als deine Antwort: was erledigt ist, woran du gerade warst, deine Hypothesen mit Begründung, verworfene Wege mit Grund, offene Entscheidungen, den nächsten konkreten Schritt. Beende die Runde mit einer Zeile Stand und dem Ort der Notiz.',
+  kontoZeile:
+    'may-kit: PAUSE (Kontowechsel) ist an. Beginne nichts Neues; sichere den Stand samt deinen Überlegungen (Notiz „Stand vor Kontowechsel“) und beende die Runde mit einer Zeile Stand.',
+  kontoAgent: 'may-kit: PAUSE (Kontowechsel). Keine weiteren Werkzeugaufrufe; melde, was fertig und was offen ist, mit deinen Zwischenergebnissen und ihrer Begründung, und beende dich.',
+  kontoFortsetzen:
+    'Konto gewechselt, Pause vorbei. Dein früheres Thinking ist weg: Lies zuerst deine Notiz „Stand vor Kontowechsel“ (Plandatei oder deine letzte Antwort), dann mach da weiter. War ein Review unterbrochen, starte es für die noch nicht geprüften Commits neu.',
+  kontoAnToast: 'Kontowechsel-Pause: Sessions sichern ihr Thinking. Wenn alle ihre Zeile Stand haben: claude-switch',
+  kontoGewechselt: (k: string) => `Konto gewechselt (→ ${k}): Pause aufgehoben`,
+  kontoNichtLesbar: 'Kontowechsel-Pause an, aber die Kontodatei ist nicht lesbar: Pause nach claude-switch bitte von Hand aufheben',
+  tippKonto:
+    'Pause vor einem Kontowechsel, für alle Chats auf diesem Rechner: Jede laufende Runde sichert Stand und Überlegungen in einer Notiz und hält an. Sobald claude-switch das Konto gewechselt hat, geht es von selbst weiter.',
+  tippKontoAn: 'Wartet auf claude-switch. Klick hebt die Pause von Hand auf.',
 }
 
 const EN: typeof DE = {
@@ -195,6 +219,7 @@ const EN: typeof DE = {
   compact: 'Compact',
   live: 'Live',
   reviewLaeuft: 'Review running',
+  reviewHintergrund: 'Review in background',
   compactLaeuft: 'Compacting',
   liveLaeuft: 'Live running',
   hilfeZu: '? close',
@@ -223,6 +248,8 @@ const EN: typeof DE = {
   planen: (modell: string, effort: string) => `Plan the task (now ${modell} ${effort}).`,
   reviewStarten: (shas: string, modell: string, effort: string) =>
     `Start review: commits ${shas}, subagent ${modell}/${effort}. Fix findings in your files, test, commit.`,
+  reviewStartenParallel: (shas: string, modell: string, effort: string) =>
+    `Start review (parallel): commits ${shas}, subagent ${modell}/${effort}, in the background. Do not wait for it, end the turn with one line. When the result comes: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate (CLAUDE.md §5).`,
   weiter: 'Compacted. Continue with the next section.',
   release: 'Release to production',
   modusSchnell: 'Mode fast',
@@ -233,6 +260,7 @@ const EN: typeof DE = {
     modellOhne: 'Switches model and effort after the last “Next:” hint: /compact (if named), /model, /effort, then the order to carry out the task.',
     zurueck: (vorher: string | null) => `Restores model and effort to ${vorher ?? 'the state before the first switch'}. Sends no order.`,
     reviewLaeuft: 'The review is running. A click ticks it off by hand.',
+    reviewHintergrund: 'The review runs in the background, the work goes on, compacting is free. A click ticks it off by hand.',
     review: 'Sends “Start review” with the commits of the last REVIEW RECOMMENDATION: a subagent reviews, the session fixes, tests and commits.',
     compactLaeuft: 'Compacting now. A click resets the indicator.',
     compact:
@@ -304,7 +332,7 @@ const EN: typeof DE = {
     'Pause: I have to break off, the internet may be gone shortly. Start no new step. Only bring the change under way into a clean state, commit your own finished changes (`git commit --only`) or note the state in the plan, and end the turn with one line of state.',
   pauseZeile: 'may-kit: PAUSE is on. Start nothing new; at most secure the state and end the turn with one line of state.',
   pauseAgent: 'may-kit: PAUSE. No further tool calls; report briefly what is done and what is open, and finish.',
-  pauseFortsetzen: 'Pause over. Carry on where you left off.',
+  pauseFortsetzen: 'Pause over. Carry on where you left off. If a review was cut off, start it again for the commits not yet reviewed.',
   pauseAnToast: 'Pause for every chat: running turns come to a halt',
   pauseAusToast: 'Pause lifted',
   pauseWeiter: 'Pause over: this chat carries on',
@@ -314,6 +342,19 @@ const EN: typeof DE = {
     'Pause on, for every chat on this machine: running turns secure their state and stop, subagents finish, auto mode rests. Click lifts the pause; only the chats it stopped then carry on.',
   tippPauseAus:
     'Pause for every chat on this machine, e.g. before the internet goes: each running turn secures its state and stops at the next safe point. Nothing is cut off hard.',
+  kontoBefehl:
+    'Pause for an account switch: the Claude account changes shortly. Your thinking from this session is gone afterwards; only the chat and the files stay. Start no new step. Bring the change under way into a clean state and commit your own finished changes (`git commit --only`). Then write under the heading "State before account switch" into the plan file, or without a plan file as your answer: what is done, what you were at, your hypotheses with their reasons, discarded paths with the reason, open decisions, the next concrete step. End the turn with one line of state and where the note is.',
+  kontoZeile:
+    'may-kit: PAUSE (account switch) is on. Start nothing new; secure the state together with your reasoning (note "State before account switch") and end the turn with one line of state.',
+  kontoAgent: 'may-kit: PAUSE (account switch). No further tool calls; report what is done and what is open, with your intermediate results and their reasons, and finish.',
+  kontoFortsetzen:
+    'Account switched, pause over. Your earlier thinking is gone: first read your note "State before account switch" (plan file or your last answer), then carry on from there. If a review was cut off, start it again for the commits not yet reviewed.',
+  kontoAnToast: 'Account-switch pause: sessions secure their thinking. Once each has its line of state: claude-switch',
+  kontoGewechselt: (k: string) => `Account switched (→ ${k}): pause lifted`,
+  kontoNichtLesbar: 'Account-switch pause on, but the account file is not readable: please lift the pause by hand after claude-switch',
+  tippKonto:
+    'Pause before an account switch, for every chat on this machine: each running turn secures its state and reasoning in a note and stops. Once claude-switch has switched the account, the chats carry on by themselves.',
+  tippKontoAn: 'Waiting for claude-switch. A click lifts the pause by hand.',
 }
 
 const TEXTE: Record<Sprache, typeof DE> = { de: DE, en: EN }
@@ -388,17 +429,33 @@ export function wahlNachAntwort(alt: Modellwahl | null, antwort: string): Modell
 /** Whether a submitted prompt keeps a pending model switch: the steps of the switch itself. */
 const gehoertZumWechsel = (befehl?: string) => befehl === 'compact' || befehl === 'model' || befehl === 'effort'
 
-/** The "Start review" order for a REVIEW RECOMMENDATION (or the former REVIEW-EMPFEHLUNG), only when it names commits. */
-export function reviewAus(antwort: string, sprache: Sprache = 'en'): string | null {
+/** What a REVIEW RECOMMENDATION (or the former REVIEW-EMPFEHLUNG) asks for; null without one or without commits. */
+export type ReviewInfo = { shas: string[]; modell: string; effort: string; parallel: boolean }
+
+export function reviewInfo(antwort: string): ReviewInfo | null {
   if (!/REVIEW RECOMMENDATION|REVIEW-EMPFEHLUNG/.test(antwort) || !/(?:Opus review recommended|Opus-Review empfohlen):\s*(?:Yes|Ja)/i.test(antwort)) return null
   const zeile = antwort.match(/Commits:\s*([^\n]*)/)?.[1] ?? ''
   const shas = zeile.match(/\b[0-9a-f]{7,40}\b/g) ?? []
   if (shas.length === 0) return null
   const m = antwort.match(/(?:Model|Modell)\s*\/\s*Effort:\s*(Opus|Sonnet)\s*\/\s*(low|medium|high|xhigh)\b/i)
-  const modell = m?.[1] ?? 'Opus'
-  const effort = (m?.[2] ?? 'high').toLowerCase()
-  return TEXTE[sprache].reviewStarten(shas.join(' '), modell, effort)
+  return {
+    shas,
+    modell: m?.[1] ?? 'Opus',
+    effort: (m?.[2] ?? 'high').toLowerCase(),
+    // 2026-12-09: the next stage goes on while the review runs; without the field, No
+    parallel: /^[ \t]*-?[ \t]*Parallel:[ \t]*(?:Yes|Ja)\b/im.test(antwort),
+  }
 }
+
+/** The "Start review" order for a REVIEW RECOMMENDATION, only when it names commits; with "Parallel: Yes" the order to run it in the background. */
+export function reviewAus(antwort: string, sprache: Sprache = 'en'): string | null {
+  const r = reviewInfo(antwort)
+  if (!r) return null
+  return (r.parallel ? TEXTE[sprache].reviewStartenParallel : TEXTE[sprache].reviewStarten)(r.shas.join(' '), r.modell, r.effort)
+}
+
+/** Whether a submitted prompt starts a review in the background (in either panel language). */
+export const startetParallelReview = (text: string) => /^\s*(?:Review starten|Start review) \(parallel\)/i.test(text)
 
 /** The order the Live button sends: the release procedure of the repo's CLAUDE.md. */
 export const releaseBefehl = (sprache: Sprache = 'en') => TEXTE[sprache].release
@@ -469,12 +526,20 @@ const meldetReview = (antwort: string) => /\|\s*(?:Finding|Befund)\s*\|\s*(?:Res
  * Next state after an answer; `alt` is the state before it. `agentenLaufen`: a subagent of the
  * main loop is still at work (the review's reviewer runs in the background past the turn).
  * `sprache` is the language of the review order a recommendation turns into.
+ *
+ * A review with "Parallel: Yes" never enters `review-laeuft`: its start moves the row on to the compaction
+ * (reviewAbschicken) and its spinner comes from `reviewHintergrund`. Its result table, arriving later, is no
+ * cut point: with no review running in the row's phase it changes nothing below, only a compact hint of its
+ * own answer does.
  */
 export function nachAntwort(alt: Hinweis | null, antwort: string, agentenLaufen = false, sprache: Sprache = 'en'): Hinweis | null {
   const review = reviewAus(antwort, sprache)
   const compact = compactAus(antwort)
   // A review recommendation always comes first, even if the same answer also offers /compact.
-  if (review) return { phase: 'review', reviewBefehl: review, compactBefehl: compact, reviewErledigt: false }
+  if (review) {
+    const h: Hinweis = { phase: 'review', reviewBefehl: review, compactBefehl: compact, reviewErledigt: false }
+    return reviewInfo(antwort)?.parallel ? { ...h, parallel: true } : h
+  }
   const laeuft = alt?.phase === 'review-laeuft'
   if (compact || (laeuft && meldetReview(antwort))) {
     if (alt?.phase === 'review') return { ...alt, compactBefehl: compact ?? alt.compactBefehl }
@@ -539,6 +604,7 @@ export type AutoLage = {
   neu: Hinweis | null
   wahl: Modellwahl | null
   vorher: Vorher | null
+  /** A subagent of the main loop still works, other than a review in the background (that one holds nothing up). */
   agentenLaufen: boolean
 }
 
@@ -587,6 +653,9 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
   }
   if (review?.reviewBefehl) {
     schritte.push({ art: 'review', stand: review, befehl: review.reviewBefehl })
+    // a review in the background (2026-12-09) stands in nothing's way: the compaction of the same answer
+    // follows in the same chain, once the review's own turn has ended
+    if (review.parallel && review.compactBefehl) schritte.push({ art: 'compact', befehl: review.compactBefehl, weiter: !frage })
     return { schritte, wartet: null }
   }
   if (compact !== null) {
@@ -690,11 +759,26 @@ async function befehlSenden($: Dollar, text: string, s: Sperre, istRelease = fal
   }
 }
 
+/** How many subagents the main loop started are still at work. */
+async function agentenZahl($: Dollar): Promise<number> {
+  const agenten = await $.agent.list().catch(() => [])
+  return agenten.filter(a => a.parentId === undefined && (a.status === 'pending' || a.status === 'running' || a.status === 'waiting')).length
+}
+
 /** Whether a subagent the main loop started is still at work. */
 async function agentenLaufen($: Dollar): Promise<boolean> {
-  const agenten = await $.agent.list().catch(() => [])
-  return agenten.some(a => a.parentId === undefined && (a.status === 'pending' || a.status === 'running' || a.status === 'waiting'))
+  return (await agentenZahl($)) > 0
 }
+
+/**
+ * Whether a subagent other than the review in the background works: with a review started with
+ * "Parallel: Yes" exactly one running agent is taken for it (the list names no purpose), any more hold
+ * compaction and switches back as before.
+ */
+export const andereAgenten = (zahl: number, hintergrund: boolean) => zahl - (hintergrund ? 1 : 0) > 0
+
+/** Whether an answer reports a review's result: the table, or no subagent left at work. Ends the background review. */
+export const hintergrundVorbei = (antwort: string, zahl: number) => meldetReview(antwort) || zahl === 0
 
 /** Whether an answer carries something the row acts on: a review recommendation, a compact or switch hint, a review's result table. */
 const traegtHinweis = (text: string) =>
@@ -758,18 +842,68 @@ async function reviewSenden($: Dollar, stand: Hinweis, befehl: string, s: Sperre
   }
 }
 
-async function reviewAbschicken($: Dollar, stand: Hinweis, befehl: string, spr: Sprache) {
+/** The row once a review in the background has started: the compaction of its answer is due, else nothing. */
+export const nachParallelStart = (stand: Hinweis): Hinweis | null =>
+  stand.compactBefehl ? { ...stand, phase: 'compact', reviewErledigt: false } : null
+
+/** Sends the review order; true once it entered the session. */
+async function reviewAbschicken($: Dollar, stand: Hinweis, befehl: string, spr: Sprache): Promise<boolean> {
   const t = TEXTE[spr]
-  await update($, hinweis, (): Hinweis => ({ ...stand, phase: 'review-laeuft' })).catch(() => undefined)
+  const parallel = stand.parallel === true && startetParallelReview(befehl)
+  await update($, hinweis, (): Hinweis | null => (parallel ? nachParallelStart(stand) : { ...stand, phase: 'review-laeuft' })).catch(() => undefined)
+  if (parallel) await update($, reviewHintergrund, () => ({ befehl, seit: Date.now() })).catch(() => undefined)
+  const zuruecknehmen = async () => {
+    await zurueck($, stand)
+    if (parallel) await update($, reviewHintergrund, () => null).catch(() => undefined)
+  }
   try {
+    // without wait: false it resolves once the session rests: in auto mode the compaction of a review in
+    // the background follows only after the review's own turn
     const r = await $.prompt.submit({ text: befehl, asUser: true })
     if (r.drop !== undefined) {
-      await zurueck($, stand)
+      await zuruecknehmen()
       $.ui.toast(t.reviewNichtGestartet(r.drop))
+      return false
     }
+    return true
   } catch (err) {
-    await zurueck($, stand)
+    await zuruecknehmen()
     $.ui.toast(t.reviewNichtGestartet(err instanceof Error ? err.message : String(err)))
+    return false
+  }
+}
+
+// The end of the main loop's next turn, for a chain that must not act while that turn runs (the compaction
+// after a review in the background: `$.prompt.submit` resolves as the order enters, not when its turn ends).
+// Released by turn.complete a moment after the turn's end, or by the time limit. Module variables: a reload
+// starts them over, and the chain they belonged to ends with it.
+const RUNDE_MS = 10 * 60_000
+let rundenWarter: Array<(beendet: boolean) => void> = []
+function rundeAbwarten($: Dollar, ms = RUNDE_MS): Promise<boolean> {
+  return new Promise(resolve => {
+    let fertig = false
+    const einmal = (beendet: boolean) => {
+      if (fertig) return
+      fertig = true
+      rundenWarter = rundenWarter.filter(w => w !== einmal)
+      resolve(beendet)
+    }
+    rundenWarter.push(einmal)
+    try {
+      $.clock.after(ms, () => einmal(false))
+    } catch {
+      einmal(false)
+    }
+  })
+}
+/** Called at a turn's end of the main loop: the waiting chains go on a moment later, once the turn has wound up. */
+function rundenWarterWecken($: Dollar) {
+  if (rundenWarter.length === 0) return
+  const alle = rundenWarter
+  try {
+    $.clock.after(AUTO_START_MS, () => alle.forEach(w => w(true)))
+  } catch {
+    alle.forEach(w => w(true))
   }
 }
 
@@ -1060,6 +1194,7 @@ export async function autoAusfuehren(
     return grund !== null
   }
   const nr = schrittBeginn()
+  let nachReviewFrage = false
   try {
     for (const s of plan.schritte) {
       if (await halt()) return
@@ -1087,11 +1222,18 @@ export async function autoAusfuehren(
         autoLetzterReview = s.befehl
         autoFolge++
         $.ui.toast(t.autoSchritt.review)
-        await reviewAbschicken($, s.stand, s.befehl, spr)
+        if (!(await reviewAbschicken($, s.stand, s.befehl, spr))) return
+        // a review in the background: what follows (its compaction) waits for the end of the review's own
+        // turn; if that turn ends asking the person something, the compaction sends no order to go on
+        if (s.stand.parallel && startetParallelReview(s.befehl)) {
+          if (!(await rundeAbwarten($))) return
+          nachReviewFrage = await letzteAntwort($).then(offeneFrage, () => true)
+        }
       } else if (s.art === 'compact') {
         autoFolge++
-        $.ui.toast(s.weiter ? t.autoSchritt.compact : t.autoSchritt.compactWartet)
-        await komprimieren($, s.befehl, undefined, spr, s.weiter, halt)
+        const weiter = s.weiter && !nachReviewFrage
+        $.ui.toast(weiter ? t.autoSchritt.compact : t.autoSchritt.compactWartet)
+        await komprimieren($, s.befehl, undefined, spr, weiter, halt)
       } else {
         autoFolge++
         $.ui.toast(t.autoSchritt.eskalation)
@@ -1148,10 +1290,18 @@ const PAUSE_POLL_MS = 2000
 // the orders go out by the clock, never awaited inside the hook that noticed the switch
 const PAUSE_SENDEN_MS = 50
 let pauseAn = false
+// Since 2026-12-09 two kinds: "netz" (the internet may go) and "konto" (an account switch with claude-switch:
+// the thinking is gone afterwards, so the order asks for a note of state and reasoning). The kind of the pause
+// last seen on; it stays when the pause ends, so the order to go on knows which pause that was. A value
+// without `art` (an older panel on this machine) is "netz".
+export type PauseArt = 'netz' | 'konto'
+let pauseArt: PauseArt = 'netz'
+/** The account file's content when the account-switch pause began; null when unreadable. */
+let pauseKonto: string | null = null
 /** The main loop's running turn, and whether the pause order is in it (sent into it, or the turn it started). */
 let laufend: { turnId: string; gewarnt: boolean } | null = null
-/** This chat was stopped by the pause: what it carries on with afterwards (a held chain, else the order to go on). */
-type Pausiert = { personBei: number; plan?: AutoPlan; spr?: Sprache }
+/** This chat was stopped by the pause: what it carries on with afterwards (a held chain, else the order to go on), and after which kind of pause. */
+type Pausiert = { personBei: number; plan?: AutoPlan; spr?: Sprache; art?: PauseArt }
 let pausiert: Pausiert | null = null
 /** The person wrote to this chat (or pressed one of its buttons) during the pause: it is theirs until the pause ends. */
 let pauseUebernommen = false
@@ -1162,7 +1312,42 @@ let pauseUhr: { cancel: () => void } | null = null
 let pauseLeseNr = 0
 let pauseAngewandt = 0
 
-const istPauseBefehl = (text: string) => text === DE.pauseBefehl || text === EN.pauseBefehl
+const istPauseBefehl = (text: string) => [DE.pauseBefehl, EN.pauseBefehl, DE.kontoBefehl, EN.kontoBefehl].includes(text)
+
+/** The store's pause switch as read: on or off, its kind, and the account it began on. */
+export function pauseWert(w: unknown): { an: boolean; art: PauseArt; konto: string | null } {
+  const o = (typeof w === 'object' && w !== null ? w : {}) as { an?: unknown; art?: unknown; konto?: unknown }
+  return { an: o.an === true, art: o.art === 'konto' ? 'konto' : 'netz', konto: typeof o.konto === 'string' && o.konto.trim() ? o.konto.trim() : null }
+}
+
+/**
+ * The account claude-switch has active: `current` in its store (`CLAUDE_SWITCH_STORE`, else
+ * `~/.claude-accounts`), trimmed; null when unreadable or empty, which never counts as a switch.
+ */
+async function kontoLesen($: Dollar): Promise<string | null> {
+  const lesen = (p: Promise<string | undefined>) => p.then(w => (w && w.trim() ? w.trim() : null), () => null)
+  const eigen = await lesen($.env.get('CLAUDE_SWITCH_STORE'))
+  const heim = eigen ? null : ((await lesen($.env.get('USERPROFILE'))) ?? (await lesen($.env.get('HOME'))))
+  const ordner = eigen ?? (heim ? `${heim.replace(/[\\/]+$/, '')}/.claude-accounts` : null)
+  if (!ordner) return null
+  return $.fs.read(`${ordner}/current`).then(t => String(t).trim() || null, () => null)
+}
+
+/**
+ * An account-switch pause ends by itself once the account file names another account than at its start
+ * (claude-switch has run). Every chat on the machine checks; several writing the same end is harmless.
+ * The same account again, or an unreadable file, leaves the pause to be lifted by hand.
+ */
+async function kontoPruefen($: Dollar) {
+  if (!pauseAn || pauseArt !== 'konto' || pauseKonto === null) return
+  const jetzt = await kontoLesen($)
+  if (jetzt === null || jetzt === pauseKonto) return
+  // still the pause this chat knows (not lifted, nor begun anew meanwhile)
+  const w = pauseWert(await $.store.get(PAUSE_KEY).catch(() => undefined))
+  if (!w.an || w.art !== 'konto' || w.konto !== pauseKonto) return
+  await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'konto' })
+  $.ui.toast(TEXTE[await read($, sprache).catch((): Sprache => 'en')].kontoGewechselt(jetzt))
+}
 
 const spaeter = ($: Dollar, fn: () => Promise<unknown>) => {
   try {
@@ -1188,21 +1373,25 @@ async function auftragSenden($: Dollar, text: (t: typeof DE) => string, wait: bo
  */
 async function pauseLesen($: Dollar, amEnde = false) {
   const nr = ++pauseLeseNr
-  const wert = await $.store.get(PAUSE_KEY).then(
-    w => ({ an: (w as { an?: unknown } | undefined)?.an === true }),
-    () => null,
-  )
+  const wert = await $.store.get(PAUSE_KEY).then(pauseWert, () => null)
   // unreadable: nothing changes; overtaken by a newer read: that one decides
   if (wert === null || nr < pauseAngewandt) return
   pauseAngewandt = nr
   const an = wert.an
   const warAn = pauseAn
   pauseAn = an
+  // a running pause may change its kind (⇄ during a pause for the internet): no second order, the next
+  // line and the order to go on take the new kind
+  if (an) {
+    pauseArt = wert.art
+    pauseKonto = wert.konto
+  }
   // the transition first, before any wait: a read at the same moment then sees it done
   if (an && !warAn) await pauseBeginnt($, amEnde)
   else if (!an && warAn) pauseEndet($, amEnde)
   else if (an && !amEnde) pauseWarnen($)
-  if ((await read($, pause).catch(() => !an)) !== an) await update($, pause, () => an).catch(() => undefined)
+  const zeigen = an ? pauseArt : false
+  if ((await read($, pause).catch(() => null)) !== zeigen) await update($, pause, () => zeigen).catch(() => undefined)
 }
 
 /**
@@ -1214,7 +1403,8 @@ function pauseWarnen($: Dollar): boolean {
   if (!pauseAn || !l || l.gewarnt || pauseUebernommen) return false
   l.gewarnt = true
   pausiert ??= { personBei }
-  spaeter($, () => auftragSenden($, t => t.pauseBefehl, false))
+  const art = pauseArt
+  spaeter($, () => auftragSenden($, t => (art === 'konto' ? t.kontoBefehl : t.pauseBefehl), false))
   return true
 }
 
@@ -1229,7 +1419,8 @@ async function pauseBeginnt($: Dollar, amEnde: boolean) {
 }
 
 function pauseEndet($: Dollar, amEnde: boolean) {
-  const p = pausiert
+  // the kind of the pause that ended decides the order to go on (an account switch: read the note first)
+  const p: Pausiert | null = pausiert ? { ...pausiert, art: pauseArt } : null
   pausiert = null
   pauseUebernommen = false
   // only a chat the pause stopped, and only if the person has not written to it since
@@ -1259,14 +1450,19 @@ async function weiterMachen($: Dollar, p: Pausiert, antwort?: string) {
   if (offeneFrage(text)) return $.ui.toast(t.pauseFrage)
   $.ui.toast(t.pauseWeiter)
   // without wait: false, so it waits until the session rests
-  spaeter($, () => auftragSenden($, t => t.pauseFortsetzen, true))
+  spaeter($, () => auftragSenden($, t => (p.art === 'konto' ? t.kontoFortsetzen : t.pauseFortsetzen), true))
 }
 
 /** Starts the poll; a reload stops the old one and runs session.start again. */
 function pauseUhrStarten($: Dollar) {
   pauseUhr?.cancel()
   try {
-    pauseUhr = $.clock.every(PAUSE_POLL_MS, () => void pauseLesen($).catch(() => undefined))
+    pauseUhr = $.clock.every(PAUSE_POLL_MS, () =>
+      void kontoPruefen($)
+        .catch(() => undefined)
+        .then(() => pauseLesen($))
+        .catch(() => undefined),
+    )
   } catch {
     pauseUhr = null
   }
@@ -1315,6 +1511,8 @@ const BLITZ = '⚡'
 const SCHWER = '🏋'
 // The pause button while no pause holds; during one it reads "▶ Resume" and is highlighted.
 const PAUSE = '⏸'
+// The account-switch pause, right of it (2026-12-09); highlighted while that pause holds.
+const KONTO = '⇄'
 
 // A small turning arc, grey at half strength so it reads on light and dark themes.
 const SPINNER =
@@ -1538,7 +1736,10 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     if (pauseAn && pausiert !== null && e.agentId !== undefined) {
       const agenten = await $.agent.list().catch(() => [])
-      if (agenten.some(a => a.id === e.agentId)) return { deny: TEXTE[await read($, sprache).catch((): Sprache => 'en')].pauseAgent }
+      if (agenten.some(a => a.id === e.agentId)) {
+        const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
+        return { deny: pauseArt === 'konto' ? t.kontoAgent : t.pauseAgent }
+      }
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -1560,7 +1761,12 @@ export const register: Register = on => {
     if (startetRelease(e.text)) await update($, releaseLaeuft, () => true).catch(() => undefined)
     // the person answered otherwise (or the switch's own order went out): the hint is spent
     if (!gehoertZumWechsel(e.command?.name)) await update($, modellwahl, () => null).catch(() => undefined)
-    if (startetReview(e.text, e.command?.name)) {
+    if (startetParallelReview(e.text)) {
+      // typed or sent: the review runs in the background, the row moves on to the compaction (the panel's own
+      // start has done both already, this changes nothing then)
+      await update($, hinweis, (alt): Hinweis | null => (alt && alt.phase === 'review' ? nachParallelStart(alt) : alt)).catch(() => undefined)
+      if ((await read($, reviewHintergrund).catch(() => null)) === null) await update($, reviewHintergrund, () => ({ befehl: e.text, seit: Date.now() })).catch(() => undefined)
+    } else if (startetReview(e.text, e.command?.name)) {
       await update($, hinweis, (alt): Hinweis | null => (alt && alt.phase === 'review' ? { ...alt, phase: 'review-laeuft' } : alt)).catch(() => undefined)
     }
     const befehl = e.command?.name
@@ -1583,7 +1789,10 @@ export const register: Register = on => {
       } else if (wer === 'andere' && !pauseUebernommen) {
         // a notification, a peer, another plugin: told of the pause where a rewrite is taken (an engine
         // message that starts a turn takes none: that turn gets the order at its start)
-        if (!e.isMeta || e.turnId !== undefined) zusatz.push(TEXTE[await read($, sprache).catch((): Sprache => 'en')].pauseZeile)
+        if (!e.isMeta || e.turnId !== undefined) {
+          const t = TEXTE[await read($, sprache).catch((): Sprache => 'en')]
+          zusatz.push(pauseArt === 'konto' ? t.kontoZeile : t.pauseZeile)
+        }
         // it wakes a resting chat: that one carries on afterwards, unless it waits for the person's answer
         if (laufend === null && pausiert === null && !(await letzteAntwort($).then(offeneFrage, () => true))) pausiert = { personBei }
       }
@@ -1610,9 +1819,16 @@ export const register: Register = on => {
         await umgebungLesen($).catch(() => undefined)
         const spr = await read($, sprache)
         const alt = await read($, hinweis)
-        const laufen = await agentenLaufen($)
+        const zahl = await agentenZahl($)
+        const laufen = zahl > 0
         const { antwort, inRunde } = await rundeLesen($)
         gelesen = antwort
+        // a review in the background ends with its result table, or once no subagent works any more
+        let hintergrund = (await read($, reviewHintergrund).catch(() => null)) !== null
+        if (hintergrund && hintergrundVorbei(inRunde, zahl)) {
+          await update($, reviewHintergrund, () => null).catch(() => undefined)
+          hintergrund = false
+        }
         const neu = nachAntwort(alt, antwort, alt?.phase === 'review-laeuft' && laufen, spr)
         const wahlAlt = await read($, modellwahl)
         const wahlNeu = wahlNachAntwort(wahlAlt, antwort)
@@ -1631,7 +1847,9 @@ export const register: Register = on => {
           else if (schrittLaeuft()) grund = 'schritt'
           else if (sperre() !== null) grund = 'sperre'
           else {
-            const plan = autoSchritte({ antwort, schluss: e.answer, alt, neu, wahl: wahlNeu, vorher: await read($, vorher), agentenLaufen: laufen })
+            // a review in the background holds up neither compaction nor a switch; any other subagent does
+            const andere = andereAgenten(zahl, hintergrund)
+            const plan = autoSchritte({ antwort, schluss: e.answer, alt, neu, wahl: wahlNeu, vorher: await read($, vorher), agentenLaufen: andere })
             const mitSchritt = plan.schritte.length > 0
             grund = !mitSchritt ? (plan.wartet ?? 'nichts') : pauseAn || warGewarnt ? 'pause' : 'ok'
             if (grund === 'pause') {
@@ -1662,6 +1880,8 @@ export const register: Register = on => {
       // after the pause: a chain started on this answer carries on in place of the order to go on; without
       // the answer read, weiterMachen reads it itself
       if (nachPause && !kette) void weiterMachen($, nachPause, gelesen).catch(() => undefined)
+      // a chain that waited for this turn to end (the compaction after a review in the background)
+      rundenWarterWecken($)
     }
     return next(e)
   })
@@ -1701,7 +1921,11 @@ export const register: Register = on => {
     const wahl = await read($, modellwahl)
     const zurueckZu = await read($, vorher)
     const autoJetzt = await read($, auto)
-    const pauseJetzt = await read($, pause)
+    // false, or the kind of pause (a `true` an older version left in the session reads as "netz")
+    const pauseWertJetzt = (await read($, pause)) as boolean | PauseArt
+    const pauseJetzt = pauseWertJetzt !== false
+    const kontoPauseJetzt = pauseWertJetzt === 'konto'
+    const hintergrundJetzt = await read($, reviewHintergrund)
     const els = $.ui.resolve(e)
     const { Box, Text, Button } = els
     const Svg = 'Svg' in els ? (els.Svg as ElementConstructor<SvgProps>) : undefined
@@ -1841,12 +2065,35 @@ export const register: Register = on => {
     const pauseDruecken = async () => {
       try {
         const neu = !pauseJetzt
-        await $.store.set(PAUSE_KEY, { an: neu, seit: Date.now() })
+        await $.store.set(PAUSE_KEY, neu ? { an: true, seit: Date.now(), art: 'netz' } : { an: false, seit: Date.now(), art: kontoPauseJetzt ? 'konto' : 'netz' })
         $.ui.toast(neu ? t.pauseAnToast : t.pauseAusToast)
       } catch (err) {
         return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
       }
       void pauseLesen($).catch(() => undefined)
+    }
+    // The account-switch pause (2026-12-09): the same switch with the kind "konto" and the account it began
+    // on; it ends by itself once claude-switch has changed the account (kontoPruefen). During it a press lifts
+    // it as ▶ does; during a pause for the internet a press turns that one into an account-switch pause,
+    // without a second order to the chats it has stopped already.
+    const kontoDruecken = async () => {
+      try {
+        if (kontoPauseJetzt) {
+          await $.store.set(PAUSE_KEY, { an: false, seit: Date.now(), art: 'konto' })
+          $.ui.toast(t.pauseAusToast)
+        } else {
+          const konto = await kontoLesen($)
+          await $.store.set(PAUSE_KEY, { an: true, seit: Date.now(), art: 'konto', ...(konto ? { konto } : {}) })
+          $.ui.toast(konto ? t.kontoAnToast : t.kontoNichtLesbar)
+        }
+      } catch (err) {
+        return $.ui.toast(t.pauseNichtGeschrieben(err instanceof Error ? err.message : String(err)))
+      }
+      void pauseLesen($).catch(() => undefined)
+    }
+    const hintergrundAbhaken = () => {
+      void update($, reviewHintergrund, () => null).catch(() => undefined)
+      $.ui.toast(t.reviewErledigt)
     }
 
     // Hover help: each button sits in a Box of its hover group; the matching text, drawn hidden
@@ -1854,10 +2101,11 @@ export const register: Register = on => {
     const tipps: Array<[string, string]> = [
       ['modell', wahl && wahlName ? t.tipp.modellMit(wahlName, wahl.compactOffen, wahl.plan, wahl.planung) : t.tipp.modellOhne],
       ['zurueck', t.tipp.zurueck(vorherName)],
-      ['review', reviewLaeuft ? t.tipp.reviewLaeuft : t.tipp.review],
+      ['review', hintergrundJetzt ? t.tipp.reviewHintergrund : reviewLaeuft ? t.tipp.reviewLaeuft : t.tipp.review],
       ['compact', laeuftCompact ? t.tipp.compactLaeuft : t.tipp.compact],
       ['auto', autoJetzt ? t.tippAutoAn : t.tippAutoAus],
       ['pause', pauseJetzt ? t.tippPauseAn : t.tippPauseAus],
+      ['konto', kontoPauseJetzt ? t.tippKontoAn : t.tippKonto],
       ['live', laeuftRelease ? t.tipp.liveLaeuft : t.tipp.live],
       ['blitz', schnell ? t.tipp.blitzAn : t.tipp.blitzAus],
       ['schwer', schwerOhne ? t.tipp.schwerAn : t.tipp.schwerAus],
@@ -1870,6 +2118,7 @@ export const register: Register = on => {
       compact: t.compact,
       auto: t.auto,
       pause: PAUSE,
+      konto: KONTO,
       live: t.live,
       blitz: BLITZ,
       schwer: SCHWER,
@@ -1912,7 +2161,9 @@ export const register: Register = on => {
         {zurueckZu ? mitTipp('zurueck', <Button key="zurueck" label={`↺ ${vorherName}`} variant="secondary" onPress={zurueckDruecken} />) : null}
         {mitTipp(
           'review',
-          reviewLaeuft ? (
+          hintergrundJetzt ? (
+            laedt('review', t.reviewHintergrund, hintergrundAbhaken)
+          ) : reviewLaeuft ? (
             laedt('review', t.reviewLaeuft, reviewAbhaken)
           ) : (
             <Button
@@ -1948,6 +2199,10 @@ export const register: Register = on => {
             dimColor={!pauseJetzt}
             onPress={pauseDruecken}
           />,
+        )}
+        {mitTipp(
+          'konto',
+          <Button key="konto" label={KONTO} variant={kontoPauseJetzt ? 'primary' : 'secondary'} dimColor={!kontoPauseJetzt} onPress={kontoDruecken} />,
         )}
         {mitRelease
           ? mitTipp(

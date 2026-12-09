@@ -8,7 +8,12 @@ export type Hinweis = {
   reviewBefehl: string | null
   compactBefehl: string | null
   reviewErledigt: boolean
+  /** The recommendation says "Parallel: Yes" (since 2026-12-09): its review runs in the background, the next stage goes on. Absent: no. */
+  parallel?: boolean
 }
+
+/** A review started with "Parallel: Yes": the order sent and when. */
+export type ReviewHintergrund = { befehl: string; seit: number }
 
 /**
  * A model switch the last "**Next:**" hint recommends (CLAUDE.md §3; the former "**Weiter:**" counts
@@ -35,6 +40,8 @@ declare module 'claude-code' {
   interface PluginState {
     'may-kit-panel': {
       hinweis: Shaped<Hinweis | null>
+      /** A review running in the background (since 2026-12-09), beside the row's phase; null when none runs. */
+      reviewHintergrund: ReviewHintergrund | null
       /** The recommended model switch, until it ran or the person sent the next prompt. */
       modellwahl: Modellwahl | null
       /** Set by the first switch, cleared by the reset button. */
@@ -57,8 +64,11 @@ declare module 'claude-code' {
       sprache: Sprache
       /** Auto mode for this chat (since 2026-12-05 per chat, kept with the conversation). */
       auto: boolean
-      /** The pause: the row's copy of the store's switch, which holds for every chat on this machine. */
-      pause: boolean
+      /**
+       * The pause: the row's copy of the store's switch, which holds for every chat on this machine. False,
+       * or its kind since 2026-12-09: "netz" (the internet may go), "konto" (an account switch).
+       */
+      pause: false | 'netz' | 'konto'
     }
   }
 }

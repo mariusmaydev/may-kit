@@ -42,6 +42,12 @@ import {
   hinweisArt,
   protokollNeu,
   PROTOKOLL_MAX,
+  reviewInfo,
+  startetParallelReview,
+  andereAgenten,
+  hintergrundVorbei,
+  nachParallelStart,
+  pauseWert,
 } from '../hooks/register'
 
 const REVIEW = [
@@ -1103,4 +1109,82 @@ test('a switch whose /model fails leaves nothing saved to go back to', async () 
   const gut = autoAttrappe()
   await modellWechseln(gut.$, { ...modellAus(WEITER)!, compactOffen: false }, undefined, VORHER)
   expect(gut.geschrieben.filter(k => k === 'vorher')).toHaveLength(1)
+})
+
+// 2026-12-09: "Parallel: Yes" in the block runs the review in the background while the next stage goes on.
+const PARALLEL = REVIEW.replace('- Commits:', '- Parallel: Yes\n- Commits:')
+const ORDER_PARALLEL_EN =
+  'Start review (parallel): commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh, in the background. Do not wait for it, end the turn with one line. When the result comes: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate (CLAUDE.md §5).'
+const ORDER_PARALLEL_DE =
+  'Review starten (parallel): Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh, im Hintergrund. Warte nicht darauf, beende die Runde mit einer Zeile. Kommt das Ergebnis: Low/Medium in deinen Dateien beheben und getrennt committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).'
+
+test('parallel review: the field decides the order; without it, or with No, everything stays as in 0.7.0', () => {
+  expect(reviewInfo(PARALLEL)).toEqual({ shas: ['3f2a1b9', '7c0d4e2'], modell: 'Opus', effort: 'xhigh', parallel: true })
+  expect(reviewAus(PARALLEL)).toBe(ORDER_PARALLEL_EN)
+  expect(reviewAus(PARALLEL, 'de')).toBe(ORDER_PARALLEL_DE)
+  expect(reviewAus(REVIEW_DE.replace('- Commits:', '- Parallel: Ja\n- Commits:'), 'de')).toBe(ORDER_PARALLEL_DE)
+  expect(reviewInfo(REVIEW)?.parallel).toBe(false)
+  expect(reviewAus(REVIEW.replace('- Commits:', '- Parallel: No\n- Commits:'))).toBe(ORDER_EN)
+  // the word in prose is no field
+  expect(reviewAus(REVIEW.replace('- Reasoning: Art. 18', '- Reasoning: Parallel: Yes would not fit here'))).toBe(ORDER_EN)
+  // the row: the flag only where the block says so, the old state object otherwise
+  expect(nachAntwort(null, PARALLEL)).toEqual({ phase: 'review', reviewBefehl: ORDER_PARALLEL_EN, compactBefehl: null, reviewErledigt: false, parallel: true })
+  expect(nachAntwort(null, REVIEW)).toEqual({ phase: 'review', reviewBefehl: ORDER_EN, compactBefehl: null, reviewErledigt: false })
+  // both orders count as the review's start; only the one says background
+  expect(startetReview(ORDER_PARALLEL_EN)).toBe(true)
+  expect(startetReview(ORDER_PARALLEL_DE)).toBe(true)
+  expect(startetParallelReview(ORDER_PARALLEL_EN)).toBe(true)
+  expect(startetParallelReview(ORDER_PARALLEL_DE)).toBe(true)
+  expect(startetParallelReview(ORDER_EN)).toBe(false)
+})
+
+test('parallel review: its start moves the row on to the compaction; its result later is no cut point', () => {
+  const stand = nachAntwort(null, `${PARALLEL}\n${COMPACT}`)!
+  expect(nachParallelStart(stand)).toEqual({ ...stand, phase: 'compact', reviewErledigt: false })
+  expect(nachParallelStart({ ...stand, compactBefehl: null })).toBe(null)
+  const tabelle = '| Finding | Result |\n|---|---|\n| M1 | fixed |'
+  // the compaction is still due, or already ran: the table changes nothing
+  expect(nachAntwort(nachParallelStart(stand), tabelle)).toEqual(nachParallelStart(stand))
+  expect(nachAntwort(null, tabelle)).toBe(null)
+  // only a compact hint of its own answer makes compact due
+  expect(nachAntwort(null, `${tabelle}\n\n${COMPACT}`)?.phase).toBe('compact')
+  // a turn of the next stage carries no hint: nothing to do
+  expect(autoSchritte(lage(tabelle)).schritte).toEqual([])
+})
+
+test('parallel review in auto mode: review and compaction in one chain, the way up first', () => {
+  const antwort = `${PARALLEL}\n${COMPACT}`
+  const plan = autoSchritte(lage(antwort))
+  expect(plan.wartet).toBe(null)
+  expect(plan.schritte.map(s => s.art)).toEqual(['review', 'compact'])
+  expect(plan.schritte[1]).toEqual({ art: 'compact', befehl: COMPACT_BEFEHL, weiter: true })
+  expect(autoSchritte(lage(antwort, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'review', 'compact'])
+  // a question: compacted, but no order to go on
+  expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${antwort}`)).schritte[1]).toEqual({ art: 'compact', befehl: COMPACT_BEFEHL, weiter: false })
+  // without a compact hint the review alone; without the field the compaction waits for the result, as before
+  expect(autoSchritte(lage(PARALLEL)).schritte.map(s => s.art)).toEqual(['review'])
+  expect(autoSchritte(lage(`${REVIEW}\n${COMPACT}`)).schritte.map(s => s.art)).toEqual(['review'])
+})
+
+test('parallel review: exactly one running agent beside it is the reviewer; any other still holds the chain', () => {
+  expect(andereAgenten(1, true)).toBe(false)
+  expect(andereAgenten(2, true)).toBe(true)
+  expect(andereAgenten(1, false)).toBe(true)
+  expect(andereAgenten(0, false)).toBe(false)
+  // the background review is over with its table, or once no subagent works
+  expect(hintergrundVorbei('| Finding | Result |\n|---|---|', 1)).toBe(true)
+  expect(hintergrundVorbei('Stage 5 goes on.', 0)).toBe(true)
+  expect(hintergrundVorbei('Stage 5 goes on.', 1)).toBe(false)
+  // with the reviewer excepted a Next hint and the compaction go on, as without any agent
+  expect(autoSchritte(lage(WEITER, { agentenLaufen: andereAgenten(1, true) })).schritte.map(s => s.art)).toEqual(['modell'])
+  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(1, true), vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'compact'])
+  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(2, true) })).wartet).toBe('agenten')
+})
+
+test('the pause switch: kind and account read from the store; a value of an older panel is a pause for the internet', () => {
+  expect(pauseWert({ an: true, seit: 1 })).toEqual({ an: true, art: 'netz', konto: null })
+  expect(pauseWert({ an: true, seit: 1, art: 'konto', konto: ' c\n' })).toEqual({ an: true, art: 'konto', konto: 'c' })
+  expect(pauseWert({ an: true, art: 'konto', konto: '  ' })).toEqual({ an: true, art: 'konto', konto: null })
+  expect(pauseWert({ an: 'yes', art: 'other' })).toEqual({ an: false, art: 'netz', konto: null })
+  expect(pauseWert(undefined)).toEqual({ an: false, art: 'netz', konto: null })
 })
