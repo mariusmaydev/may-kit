@@ -50,7 +50,7 @@ if (!fs.existsSync(dir)) {
 const grund = zeile => {
   if (!zeile) return 'no line'
   if (/\*\*Next:\*\*/.test(zeile)) return 'Next hint open'
-  if (/plan/i.test(zeile)) return 'planning'
+  if (/planning|Planung|\bplanen\b/i.test(zeile)) return 'planning'
   if (/Befund|Review|finding/i.test(zeile)) return 'review findings'
   if (/Stufe.?3|Migration|Trigger|RLS|Function|RPC|Sicherheit|security|Compliance|Hash|Auth|Rechte|Lösch/i.test(zeile)) return 'level 3 / DB / security'
   if (/Ursache|unklar|cause|Verhalten/i.test(zeile)) return 'cause unclear'
@@ -79,6 +79,7 @@ async function main() {
   const neuaufbau = {} // cause -> {n, tok}
   const werkzeuge = {} // tool -> {n, ch, gross}
   const antworten = [] // per turn: the texts
+  const ohnePreis = {} // model -> calls without a price in PRICES
   let gesamt = 0
   let aufrufe = 0
 
@@ -104,12 +105,15 @@ async function main() {
       if (j.isSidechain) continue
       if ((j.type === 'system' && /compact/i.test(j.subtype || '')) || j.isCompactSummary) komprimiert = true
       const inhalt = Array.isArray(j.message?.content) ? j.message.content : []
+      // the file's date says only that it was touched in the window: each entry counts by its own time
+      const zeitpunkt = Date.parse(j.timestamp)
+      const imFenster = !Number.isFinite(zeitpunkt) || zeitpunkt >= seit
       if (j.type === 'user' && !j.isMeta) {
         const textEingabe = typeof j.message?.content === 'string'
         const nurText = inhalt.some(b => b.type === 'text') && !inhalt.some(b => b.type === 'tool_result')
         if (textEingabe || nurText) abschliessen()
         for (const b of inhalt) {
-          if (b.type !== 'tool_result') continue
+          if (b.type !== 'tool_result' || !imFenster) continue
           const name = namen.get(b.tool_use_id) || '?'
           const text = typeof b.content === 'string' ? b.content : JSON.stringify(b.content)
           const w = (werkzeuge[name] ??= { n: 0, ch: 0, gross: 0 })
@@ -135,7 +139,7 @@ async function main() {
           namen.set(b.id, name)
         }
         if (b.type === 'text' && b.text?.trim()) {
-          texte.push(b.text)
+          if (imFenster) texte.push(b.text)
           for (const l of b.text.split('\n')) {
             const s = l.trim()
             if (s.startsWith('**Model:**') || s.startsWith('**Next:**')) letzte = s
@@ -155,9 +159,9 @@ async function main() {
 
       if (!ersterGesehen) {
         ersterGesehen = true
-        erste.push(gross)
+        if (imFenster) erste.push(gross)
       }
-      if (schreiben > 40000) {
+      if (imFenster && schreiben > 40000) {
         let ursache
         if (!vorher) ursache = 'session start'
         else if (vorher.model !== modell) ursache = 'model switch'
@@ -171,9 +175,15 @@ async function main() {
       }
       komprimiert = false
       vorher = { model: modell, ts }
+      if (!imFenster) continue
 
+      const stufe = SCHRITTE.find(([, grenze]) => gross <= grenze)[0]
+      kontext[stufe].calls++
       const p = PRICES[modell]
-      if (!p) continue
+      if (!p) {
+        ohnePreis[modell] = (ohnePreis[modell] || 0) + 1
+        continue
+      }
       const preis = (lesen / 1e6) * p.read + (schreiben / 1e6) * p.in * 2 + (roh / 1e6) * p.in + ((u.output_tokens || 0) / 1e6) * p.out
       const schluessel = `${modell.replace('claude-', '')} | ${modell.includes('opus') ? grund(letzte) : '-'}`
       const k = (kosten[schluessel] ??= { calls: 0, cost: 0 })
@@ -181,8 +191,6 @@ async function main() {
       k.cost += preis
       gesamt += preis
       aufrufe++
-      const stufe = SCHRITTE.find(([, grenze]) => gross <= grenze)[0]
-      kontext[stufe].calls++
       kontext[stufe].cost += preis
     }
     abschliessen()
@@ -190,6 +198,7 @@ async function main() {
 
   console.log(`Folder ${dir}`)
   console.log(`${dateien.length} transcripts of the last ${tage} days, ${aufrufe} priced calls, total $${gesamt.toFixed(0)} (API list prices, only a proxy for the quota)`)
+  if (Object.keys(ohnePreis).length) console.log('without a price (counted in context sizes only): ' + Object.entries(ohnePreis).map(([m, n]) => `${m} ${n}`).join(', '))
 
   console.log('\n1. Cost per model and reason (Opus: reason of the last Model/Next line)')
   const proModell = {}

@@ -100,7 +100,7 @@ const CAP = 400000;
 for (const [m, v] of Object.entries(cfg.modelSettings || {})) {
   if (v && typeof v.autoCompactWindow === "number" && v.autoCompactWindow > CAP) {
     v.autoCompactWindow = CAP;
-    report.push(`capped     autoCompactWindow ${m}`);
+    report.push(`capped    autoCompactWindow ${m}`);
   }
 }
 
