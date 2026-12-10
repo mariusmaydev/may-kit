@@ -96,7 +96,7 @@ Effort: `/effort <level>` (`low | medium | high | xhigh | max | auto`; recommend
 
 | Project rating | Consequence |
 |---|---|
-| highest level (stop-and-wait / class L) | Opus xhigh plans and drafts; after approval Sonnet high implements; Opus implements only security logic and work whose cause is not understood; the Opus review (§5) is mandatory |
+| highest level (stop-and-wait / class L) | Opus xhigh plans; the plan holds what the approval covers. After approval Sonnet high implements. Opus implements only security logic and work whose cause is not understood. **The level itself is no criterion for the model.** The Opus review (§5) is mandatory |
 | middle level (autonomous run with final check / class M) | plan (model per §2) + Sonnet high for the implementation |
 | lowest level (fully autonomous / class S) | no planning phase, model line, work directly |
 
