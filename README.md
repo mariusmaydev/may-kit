@@ -135,7 +135,7 @@ ln -s ~/may-kit/output-styles ~/.claude/output-styles
 node ~/may-kit/set-user-settings.cjs ~/.claude/settings.json "$(date +%Y%m%d%H%M%S)" Marius ~/may-kit/mods/may-kit-panel
 ```
 
-The installer links `CLAUDE.md` and `output-styles/` into `~/.claude/`, backs up whatever was there as `*.bak-<timestamp>`, and changes exactly three keys in `~/.claude/settings.json`: `outputStyle`, `env.CLAUDE_CODE_PLUGIN_DIRS` and — only if it isn't set yet — `language`, taken from your system language (on Windows the display language, elsewhere `LC_ALL` / `LC_MESSAGES` / `LANG`). It also removes the Stop hook entry for `hooks/model-line.mjs` an earlier version added. Open a **new** chat afterwards — style and mod load at session start.
+The installer links `CLAUDE.md` and `output-styles/` into `~/.claude/`, backs up whatever was there as `*.bak-<timestamp>`, and changes exactly three keys in `~/.claude/settings.json`: `outputStyle`, `env.CLAUDE_CODE_PLUGIN_DIRS` and — only if it isn't set yet — `language`, taken from your system language (on Windows the display language, elsewhere `LC_ALL` / `LC_MESSAGES` / `LANG`). It also removes the Stop hook entry for `hooks/model-line.mjs` an earlier version added. And it lowers every `modelSettings.<model>.autoCompactWindow` above 400000 to 400000 (report line `capped`): with a 1M window the context grows until each call re-reads several hundred thousand tokens (a 14-day measurement put 22 % of the cost above 400k). Open a **new** chat afterwards — style and mod load at session start.
 
 ## Updates
 

@@ -6,6 +6,8 @@
 //   - env.CLAUDE_CODE_PLUGIN_DIRS gains <plugin dir> (each mod folder, separated by ";" on
 //     Windows, ":" elsewhere), so every new session loads the repo's mods.
 //   - hooks.Stop loses the entry for hooks/model-line.mjs an earlier install added (removed 2026-11-08).
+//   - modelSettings.<model>.autoCompactWindow above 400000 is capped at 400000: a session that grows
+//     past that pays for the whole context on every call.
 // Called by install.ps1:
 //   node set-user-settings.cjs <settings.json> <backup stamp> <style> <plugin dir> [<plugin dir> …]
 // The system language comes from MAY_KIT_LOCALE (install.ps1 passes the Windows display language),
@@ -89,6 +91,17 @@ if (Array.isArray(stop) && stop.some(ownsOne)) {
   else delete cfg.hooks.Stop;
   if (!Object.keys(cfg.hooks).length) delete cfg.hooks;
   report.push("removed   hook Stop model-line");
+}
+
+// autoCompactWindow: a 1M window lets the context grow until every call re-reads several hundred
+// thousand tokens (measured over 14 days in 2026-12: 22 % of the cost fell above 400k). Only a larger
+// value is lowered; a smaller one stays.
+const CAP = 400000;
+for (const [m, v] of Object.entries(cfg.modelSettings || {})) {
+  if (v && typeof v.autoCompactWindow === "number" && v.autoCompactWindow > CAP) {
+    v.autoCompactWindow = CAP;
+    report.push(`capped     autoCompactWindow ${m}`);
+  }
 }
 
 // Compare content, not formatting: an unchanged file is never rewritten.
