@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich } from "../hooks/sperren.mjs";
+import { klassifizieren, bereinigen, functionsNamen, cliAufruf, gueltigerBereich, titelAusTranskript } from "../hooks/sperren.mjs";
 
 const bash = (command) => klassifizieren({ tool_name: "Bash", tool_input: { command } });
 
@@ -451,4 +451,89 @@ test("supabase with version and global options; remote migration up/down writes 
   assert.deepEqual(bash("npx supabase migration up").bereiche, ["dbtest"]);
   // a release wrapped in another shell still locks (matched on the raw text, a false match costs little)
   assert.deepEqual(bash('powershell -NoProfile -Command ".\\scripts\\merge.ps1 -' + 'Production"').bereiche, ["release"]);
+});
+
+// ---------- session name: the user knows a session by its tab title, never by its id ----------
+// 2026-12-10: "Session 9c6543c1 hält die Git-Sperre" — the id tells the user nothing.
+
+const promptHook = (d, sitzung, prompt, transcript_path) =>
+  spawnSync(process.execPath, [SKRIPT, "prompt"], {
+    input: JSON.stringify({ session_id: sitzung, prompt, transcript_path }),
+    encoding: "utf8", env: umgebung(d), timeout: KIND_MS,
+  });
+const zeile = (o) => JSON.stringify(o) + "\n";
+const transkript = (d, name, zeilen) => {
+  const pfad = join(d, name);
+  writeFileSync(pfad, zeilen.join(""));
+  return pfad;
+};
+const ERSTER_PROMPT = "ich will heute hier die Sachen machen die das Übergabeprotokoll betreffen";
+
+test("a session is named by its tab title, not by its id", OPT, () => {
+  const d = repo();
+  const t = transkript(d, "a.jsonl", [
+    zeile({ type: "user", message: "x" }),
+    zeile({ type: "ai-title", aiTitle: "Alter Titel", sessionId: "aaaa1111" }),
+    zeile({ type: "assistant", message: "füllung" }),
+    zeile({ type: "ai-title", aiTitle: "Übergabeprotokoll-Todos", sessionId: "aaaa1111" }),
+  ]);
+  promptHook(d, "aaaa1111-0000", ERSTER_PROMPT, t);
+  assert.equal(hook(d, "pre", "aaaa1111-0000", "git add a.ts").status, 0);
+  const r = hook(d, "pre", "bbbb2222-0000", "git add b.ts", "1");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /Sperre hält Session „Übergabeprotokoll-Todos“/);
+  assert.doesNotMatch(r.stderr, /aaaa1111/);
+  assert.doesNotMatch(r.stderr, /Alter Titel/);
+});
+
+test("a custom title beats the ai title and survives a tail without it", OPT, () => {
+  const d = repo();
+  const mit = transkript(d, "mit.jsonl", [
+    zeile({ type: "ai-title", aiTitle: "Maschinen-Titel" }),
+    zeile({ type: "custom-title", customTitle: "Mein Name" }),
+    zeile({ type: "ai-title", aiTitle: "Maschinen-Titel" }),
+  ]);
+  promptHook(d, "aaaa1111-0000", ERSTER_PROMPT, mit);
+  const nur = transkript(d, "nur.jsonl", [zeile({ type: "ai-title", aiTitle: "Maschinen-Titel" })]);
+  promptHook(d, "aaaa1111-0000", "und noch ein Prompt", nur);
+  assert.equal(hook(d, "pre", "aaaa1111-0000", "git add a.ts").status, 0);
+  const r = hook(d, "pre", "bbbb2222-0000", "git add b.ts", "1");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /Sperre hält Session „Mein Name“/);
+  assert.doesNotMatch(r.stderr, /Maschinen-Titel/);
+});
+
+test("without a transcript the first prompt names the session, the id does not appear", OPT, () => {
+  const d = repo();
+  promptHook(d, "aaaa1111-0000", ERSTER_PROMPT);
+  assert.equal(hook(d, "pre", "aaaa1111-0000", "git add a.ts").status, 0);
+  const r = hook(d, "pre", "bbbb2222-0000", "git add b.ts", "1");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /Sperre hält Session „ich will heute hier/);
+  assert.doesNotMatch(r.stderr, /aaaa1111/);
+});
+
+test("titelAusTranskript: missing file, big file, torn first line", () => {
+  const d = repo();
+  assert.equal(titelAusTranskript(join(d, "gibt-es-nicht.jsonl")), null);
+  assert.equal(titelAusTranskript(undefined), null);
+
+  // over 512 KB: the title sits only in the last lines, the first line of the cut is torn
+  const fuell = zeile({ type: "assistant", message: "x".repeat(2000) });
+  const gross = transkript(d, "gross.jsonl", [
+    zeile({ type: "ai-title", aiTitle: "Zu alt, nicht im Ausschnitt" }),
+    ...Array(400).fill(fuell),
+    zeile({ type: "ai-title", aiTitle: "Titel am Ende" }),
+  ]);
+  assert.deepEqual(titelAusTranskript(gross), { titel: "Titel am Ende", eigen: false });
+
+  // a torn first line and no title at all: no throw, null
+  const kaputt = transkript(d, "kaputt.jsonl", ['{"type":"ai-title","aiTit', "\n", fuell]);
+  assert.equal(titelAusTranskript(kaputt), null);
+  // a custom title that is no string is ignored, the ai title stays
+  const falsch = transkript(d, "falsch.jsonl", [
+    zeile({ type: "ai-title", aiTitle: "Gültig" }),
+    zeile({ type: "custom-title", customTitle: { x: 1 } }),
+  ]);
+  assert.deepEqual(titelAusTranskript(falsch), { titel: "Gültig", eigen: false });
 });

@@ -43,7 +43,8 @@
  *   post    PostToolUse/PostToolUseFailure, same matcher — releases the automatic locks of that call,
  *           renews the explicit ones, warns when a deploy bundled foreign uncommitted code
  *   datei   PostToolUse Edit|Write|NotebookEdit — records the edited file, warns about foreign changes in it
- *   prompt  UserPromptSubmit — heartbeat, task label, lists other active sessions
+ *   prompt  UserPromptSubmit — heartbeat, name (tab title from the transcript, else the first prompt),
+ *           lists other active sessions
  *   stop    Stop — releases the automatic locks the main loop left over in this turn;
  *           SubagentStop — those a subagent's calls left over
  *   ende    SessionEnd — releases all locks of the session
@@ -53,7 +54,7 @@
  *
  * Fail-open on purpose: a broken lock hook must never stop work.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync, renameSync } from "node:fs";
 import { join, relative, isAbsolute, resolve, dirname } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -450,9 +451,47 @@ function sitzung(id) {
   return lesen(sitzungsDatei(id)) || { id, aufgabe: "", zuletzt: 0 };
 }
 
-function lebenszeichen(id, aufgabe) {
+// The tab title Claude Code writes into the transcript ({"type":"ai-title","aiTitle":…}); a title the
+// user set himself ("custom-title", format unconfirmed: accepted only as a string) beats it.
+// Reads only the tail, never throws: no title is no reason to stop.
+const TRANSKRIPT_ENDE = 512 * 1024;
+export function titelAusTranskript(pfad) {
+  let fd;
+  try {
+    if (!pfad || !existsSync(pfad)) return null;
+    fd = openSync(pfad, "r");
+    const groesse = fstatSync(fd).size;
+    const start = Math.max(0, groesse - TRANSKRIPT_ENDE);
+    const puffer = Buffer.alloc(groesse - start);
+    readSync(fd, puffer, 0, puffer.length, start);
+    const zeilen = puffer.toString("utf8").split("\n");
+    if (start > 0) zeilen.shift(); // the first line of the cut may be torn
+    let ai = null;
+    for (let i = zeilen.length - 1; i >= 0; i--) {
+      const z = zeilen[i];
+      const eigen = z.includes('"type":"custom-title"');
+      if (!eigen && (ai || !z.includes('"type":"ai-title"'))) continue;
+      let o;
+      try { o = JSON.parse(z); } catch { continue; }
+      const t = eigen ? o?.customTitle : o?.aiTitle;
+      if (typeof t !== "string" || !t.trim()) continue;
+      const titel = t.trim().replace(/\s+/g, " ").slice(0, 60);
+      if (eigen) return { titel, eigen: true };
+      ai = { titel, eigen: false };
+    }
+    return ai;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch {}
+  }
+}
+
+function lebenszeichen(id, aufgabe, transkript) {
   const s = sitzung(id);
   s.zuletzt = Date.now();
+  const t = titelAusTranskript(transkript);
+  if (t && (t.eigen || !s.titelEigen)) { s.titel = t.titel; s.titelEigen = t.eigen; }
   // keep the first meaningful prompt as label; "ja mach" says nothing about the task,
   // "<task-notification>" and similar system messages are not written by the user
   if (!s.aufgabe && aufgabe && aufgabe.trim().length >= 25 && !aufgabe.trim().startsWith("<")) s.aufgabe = aufgabe.trim().replace(/\s+/g, " ").slice(0, 80);
@@ -465,7 +504,9 @@ function lebenszeichen(id, aufgabe) {
 
 function beschreibung(id) {
   const s = sitzung(id);
-  return `Session ${kurz(id)}${s.aufgabe ? ` („${s.aufgabe}“)` : ""}`;
+  // the user knows a session by its tab title, never by the id
+  const name = s.titel || s.aufgabe;
+  return name ? `Session „${name}“` : `Session ${kurz(id)}`;
 }
 
 function andereAktive(id) {
@@ -685,7 +726,7 @@ function blockieren(b, fremd, text, gewartet = 0) {
       "Nicht umgehen, nicht umformulieren, keine Sperrdatei löschen. Stattdessen:\n" +
       `- \`node "${SELBST}" warten ${fremd.bereich}\` mit run_in_background starten (endet, sobald frei, höchstens 15 min),\n` +
       "  dann den Befehl erneut ausführen; bis dahin an etwas anderem arbeiten.\n" +
-      "- Dauert es zu lange oder hängt die fremde Session: dem User melden, er entscheidet.\n" +
+      "- Dauert es zu lange oder hängt die fremde Session: dem User melden, die Session mit ihrem Namen in „…“, nie mit der ID; er entscheidet.\n" +
       "Abschalten nur auf Wort des Users („Sperren aus“ → .claude/sperren).\n",
   );
   process.exit(2);
@@ -825,7 +866,7 @@ function datei(event) {
 function prompt(event) {
   const id = event.session_id;
   aufraeumen();
-  lebenszeichen(id, event.prompt);
+  lebenszeichen(id, event.prompt, event.transcript_path);
 
   const andere = andereAktive(id);
   if (andere.length === 0) return;
