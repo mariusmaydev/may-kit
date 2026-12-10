@@ -162,6 +162,7 @@ set-user-settings.cjs     sets the settings keys, touches nothing else
 output-styles/marius.md   the output style
 mods/may-kit-panel/       the button panel (hooks/register.tsx, tests/)
 tools/auto-analyse.cjs    why auto mode acted or not: the panel's protocol, the transcripts
+tools/verbrauch-analyse.cjs  where a project's token budget goes: cost per model and reason, context base, cache rebuilds, tool output, answer length
 ```
 
 ## Development
