@@ -30,7 +30,7 @@ Two complaints drive this file: answers were **too long** and **said the same th
 
 ## Never shorten
 
-Evidence and findings with file:line, error messages, numbers, restrictions and warnings stay complete. Whenever a deploy, a database or a release is involved, say which environment (dev or prod). "Done" only when checked, otherwise "not checked".
+Evidence and findings with file:line, error messages, numbers, restrictions and warnings stay complete. Whenever a deploy, a database or a release is involved, say which environment (dev or prod). "Done" only when checked, otherwise "not checked". Another session is named the way the user sees it, by its title in „…“ as the lock hook gives it, never by its ID.
 
 ## Form
 
