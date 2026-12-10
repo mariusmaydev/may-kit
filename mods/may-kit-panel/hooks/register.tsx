@@ -100,7 +100,7 @@ const DE = {
   umsetzen: (plan: string | null, modell: string, effort: string) => `Umsetzen${plan ? ` nach Plan ${plan}` : ''} (jetzt ${modell} ${effort}).`,
   planen: (modell: string, effort: string) => `Planen (jetzt ${modell} ${effort}).`,
   reviewStarten: (shas: string, modell: string, effort: string) =>
-    `Review starten: Commits ${shas}, Subagent ${modell}/${effort}. Befunde in deinen Dateien beheben, testen, committen.`,
+    `Review starten: Commits ${shas}, Subagent ${modell}/${effort}. Low/Medium in deinen Dateien beheben, testen, committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).`,
   reviewStartenParallel: (shas: string, modell: string, effort: string) =>
     `Review starten (parallel): Commits ${shas}, Subagent ${modell}/${effort}, im Hintergrund. Warte nicht darauf, beende die Runde mit einer Zeile. Kommt das Ergebnis: Low/Medium in deinen Dateien beheben und getrennt committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).`,
   weiter: 'Komprimiert. Weiter mit dem nächsten Abschnitt.',
@@ -179,9 +179,9 @@ const DE = {
   schrittLaeuftNoch: 'Ein Schritt läuft noch, danach nochmal',
   eskalation: (modell: string) => `Eskalation übernehmen: Problem prüfen und neu entscheiden (jetzt ${modell}).`,
   tippAutoAn:
-    'Automodus an, nur in diesem Chat: Modellwechsel (runter und wieder hoch), Review und Komprimieren laufen nach jeder Antwort von selbst. Fragt die Antwort dich etwas, wartet der Modellwechsel; komprimiert wird trotzdem, danach wartet der Chat auf dich. Klick schaltet aus.',
+    'Automodus an, nur in diesem Chat: Modellwechsel (nach einer Eskalation auch wieder hoch), Review und Komprimieren laufen nach jeder Antwort von selbst, auf dem Modell der Sitzung. Fragt die Antwort dich etwas, wartet der Modellwechsel; komprimiert wird trotzdem, danach wartet der Chat auf dich. Klick schaltet aus.',
   tippAutoAus:
-    'Automodus aus. Klick schaltet ihn für diesen Chat ein: Dann laufen Modellwechsel (runter und wieder hoch), Review und Komprimieren nach jeder Antwort von selbst.',
+    'Automodus aus. Klick schaltet ihn für diesen Chat ein: Dann laufen Modellwechsel (nach einer Eskalation auch wieder hoch), Review und Komprimieren nach jeder Antwort von selbst, auf dem Modell der Sitzung.',
   pauseWeiterLabel: '▶ Weiter',
   pauseBefehl:
     'Pause: Ich muss unterbrechen, gleich ist vielleicht das Internet weg. Beginne keinen neuen Schritt. Bring nur die angefangene Änderung in einen sauberen Zustand, committe deine fertigen eigenen Änderungen (`git commit --only`) oder notiere den Stand im Plan, und beende die Runde mit einer Zeile Stand.',
@@ -249,7 +249,7 @@ const EN: typeof DE = {
   umsetzen: (plan: string | null, modell: string, effort: string) => `Implement${plan ? ` per plan ${plan}` : ''} (now ${modell} ${effort}).`,
   planen: (modell: string, effort: string) => `Plan the task (now ${modell} ${effort}).`,
   reviewStarten: (shas: string, modell: string, effort: string) =>
-    `Start review: commits ${shas}, subagent ${modell}/${effort}. Fix findings in your files, test, commit.`,
+    `Start review: commits ${shas}, subagent ${modell}/${effort}. Fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate (CLAUDE.md §5).`,
   reviewStartenParallel: (shas: string, modell: string, effort: string) =>
     `Start review (parallel): commits ${shas}, subagent ${modell}/${effort}, in the background. Do not wait for it, end the turn with one line. When the result comes: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate (CLAUDE.md §5).`,
   weiter: 'Compacted. Continue with the next section.',
@@ -327,9 +327,9 @@ const EN: typeof DE = {
   schrittLaeuftNoch: 'A step is still running, try again afterwards',
   eskalation: (modell: string) => `Take over the escalation: check the problem and decide anew (now ${modell}).`,
   tippAutoAn:
-    'Auto mode on, in this chat only: model switches (down and back up), review and compaction run by themselves after each answer. When the answer asks you something, the switch waits; compaction still runs, and the chat then waits for you. Click switches it off.',
+    'Auto mode on, in this chat only: model switches (and back up after an escalation), review and compaction run by themselves after each answer, on the model the chat has. When the answer asks you something, the switch waits; compaction still runs, and the chat then waits for you. Click switches it off.',
   tippAutoAus:
-    'Auto mode off. Click switches it on for this chat: model switches (down and back up), review and compaction then run by themselves after each answer.',
+    'Auto mode off. Click switches it on for this chat: model switches (and back up after an escalation), review and compaction then run by themselves after each answer, on the model the chat has.',
   pauseWeiterLabel: '▶ Resume',
   pauseBefehl:
     'Pause: I have to break off, the internet may be gone shortly. Start no new step. Only bring the change under way into a clean state, commit your own finished changes (`git commit --only`) or note the state in the plan, and end the turn with one line of state.',
@@ -628,11 +628,12 @@ export type AutoWartet = null | 'frage' | 'agenten'
  * step with every answer that follows. A step held back is therefore not made up for later: the turn a
  * finished subagent starts no longer carries the hint. The toast says so, and the button stays.
  *
- * Down: a "**Next:**" hint is carried out (compact, model, effort, order). Up: only where a stage ends
- * (a review recommendation, a compact hint, an escalation), ahead of review and compaction (§3a: the
- * stronger model writes the summary). Not at any other turn's end: a question in between or a wait for
- * a run in the background would take the work up, and the next answer down again, compacting each time.
- * A question stops the switch (plan approval is the person's), not the review and not the way back up.
+ * A "**Next:**" hint is carried out (compact, model, effort, order). The way back up to the model from
+ * before the first switch is taken only for an escalation (§4), ahead of its order. A review
+ * recommendation and a compact hint no longer take the work up (2026-12-10, plan token-und-antwortstil):
+ * review and compaction run on the model the session has, since a switch rebuilds the whole context in the
+ * cache and Opus then fixes what Sonnet could. A question stops the switch (plan approval is the person's),
+ * not the review and not the escalation.
  * Since 2026-12-05 it no longer stops the compaction, only the order to go on after it: §3a lets a
  * question and the compact hint stand together, and what the review of 2026-11-19 feared was the order
  * "go on" over the person's head. The chat then waits for the answer, on a compacted context.
@@ -654,7 +655,7 @@ export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: Au
 
   const schritte: AutoSchritt[] = []
   // while a subagent of the turn still works, its result comes in on this model: no way up yet
-  const hoch = l.vorher !== null && !l.agentenLaufen && (eskalation || review !== null || compact !== null) ? l.vorher : null
+  const hoch = l.vorher !== null && !l.agentenLaufen && eskalation ? l.vorher : null
   if (hoch) schritte.push({ art: 'zurueck', auf: hoch })
   if (eskalation) {
     // on the stronger model already there is nobody to hand it to: the person decides

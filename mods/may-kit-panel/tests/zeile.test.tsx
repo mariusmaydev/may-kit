@@ -10,7 +10,7 @@ const BAND = {
   props: { hasSurvey: false, isWorking: false, maxRows: 3, bodyColumns: 80, scroll: { offset: 0, bodyRows: 3 } },
 } as const
 
-const ORDER = 'Start review: commits 3f2a1b9, subagent Opus/high. Fix findings in your files, test, commit.'
+const ORDER = 'Start review: commits 3f2a1b9, subagent Opus/high. Fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate (CLAUDE.md §5).'
 
 // Without a `language` setting the panel speaks English.
 test('the row shows Model + Effort, Review and Compact, on every surface', async ($, on) => {

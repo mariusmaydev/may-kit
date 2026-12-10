@@ -90,8 +90,8 @@ const COMPACT_DE = [
   '```',
 ].join('\n')
 
-const ORDER_EN = 'Start review: commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh. Fix findings in your files, test, commit.'
-const ORDER_DE = 'Review starten: Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh. Befunde in deinen Dateien beheben, testen, committen.'
+const ORDER_EN = 'Start review: commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh. Fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate (CLAUDE.md §5).'
+const ORDER_DE = 'Review starten: Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh. Low/Medium in deinen Dateien beheben, testen, committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).'
 
 test('the panel speaks German only when the language setting says so', async () => {
   for (const wert of ['german', 'German', 'deutsch', 'de', 'de-DE']) expect(spracheAus(wert)).toBe('de')
@@ -740,18 +740,19 @@ test('auto mode: a Next hint is carried out, unless the answer asks the person s
 })
 
 // Review 2026-11-17 (P4): every turn's end on the switched model went back up, the next answer down
-// again, compacting each time.
-test('auto mode: the model goes back up only where a stage ends, and not while a subagent works', () => {
+// again, compacting each time. Since 2026-12-10 not even at a stage's end: review and compaction run on
+// the model the session has; only an escalation goes back up.
+test('auto mode: review and compaction stay on the session\'s model, a plain turn changes nothing', () => {
   const antwort = `${REVIEW}\n${COMPACT}`
   const plan = autoSchritte(lage(antwort, { vorher: VORHER }))
-  expect(plan.schritte.map(s => s.art)).toEqual(['zurueck', 'review'])
-  expect(plan.schritte[1]).toMatchObject({ befehl: ORDER_EN })
-  expect(autoSchritte(lage(COMPACT, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'compact'])
+  expect(plan.schritte.map(s => s.art)).toEqual(['review'])
+  expect(plan.schritte[0]).toMatchObject({ befehl: ORDER_EN })
+  expect(autoSchritte(lage(COMPACT, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['compact'])
   // a question in between, a report on a run in the background, a plain result: the work stays where it is
   expect(autoSchritte(lage('Stage 4 is in.', { vorher: VORHER }))).toEqual({ schritte: [], wartet: null })
   expect(autoSchritte(lage('Which column did you mean?', { vorher: VORHER }))).toEqual({ schritte: [], wartet: null })
   expect(autoSchritte(lage('The tests run in the background.', { vorher: VORHER, agentenLaufen: true })).schritte).toEqual([])
-  // a subagent of the turn still works: the review starts, the model stays
+  // a subagent of the turn still works: the review starts all the same
   expect(autoSchritte(lage(antwort, { vorher: VORHER, agentenLaufen: true })).schritte.map(s => s.art)).toEqual(['review'])
   expect(autoSchritte(lage('Stage 4 is in.')).schritte).toEqual([])
 })
@@ -763,12 +764,9 @@ test('auto mode: a compact hint compacts and goes on; with a question it compact
   // an Open point that asks nothing does not block the compaction
   expect(autoSchritte(lage(`${COMPACT}\n\n**Open:** device test pending.`)).schritte.map(s => s.art)).toEqual(['compact'])
   expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`))).toEqual({ schritte: [{ art: 'compact', befehl: COMPACT_BEFEHL, weiter: false }], wartet: null })
-  // the way back up comes first, as without the question
+  // no way back up at a compact hint, with or without the question
   expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${COMPACT}`, { vorher: VORHER }))).toEqual({
-    schritte: [
-      { art: 'zurueck', auf: VORHER },
-      { art: 'compact', befehl: COMPACT_BEFEHL, weiter: false },
-    ],
+    schritte: [{ art: 'compact', befehl: COMPACT_BEFEHL, weiter: false }],
     wartet: null,
   })
   // a Next hint with a question stays held: the plan approval is the person's
@@ -850,9 +848,17 @@ function autoAttrappe(opts: { modellFehler?: string; compactFehler?: string[]; v
 test('auto mode: the steps run as their buttons do, in order', async () => {
   autoNeu()
   const a = wechselAttrappe({ mitEffort: true })
+  // the review starts on the model the chat has, with no way back up (2026-12-10)
   await autoAusfuehren(a.$, autoSchritte(lage(`${REVIEW}\n${COMPACT}`, { vorher: VORHER })))
-  expect(a.schritte).toEqual([{ command: 'model', args: 'claude-fable-5-2' }, { command: 'effort', args: 'high' }, { submit: ORDER_EN }])
-  expect(a.toasts).toEqual(['Back to Fable high', 'Auto: starting the review'])
+  expect(a.schritte).toEqual([{ submit: ORDER_EN }])
+  expect(a.toasts).toEqual(['Auto: starting the review'])
+
+  // an escalation goes back up first, then sends its order
+  const e = wechselAttrappe({ mitEffort: true })
+  await autoAusfuehren(e.$, autoSchritte(lage('OPUS ESCALATION RECOMMENDED\n- Problem: x', { vorher: VORHER })))
+  expect(e.schritte.slice(0, 2)).toEqual([{ command: 'model', args: 'claude-fable-5-2' }, { command: 'effort', args: 'high' }])
+  expect(e.schritte[2]).toHaveProperty('submit')
+  expect(e.toasts[0]).toBe('Back to Fable high')
 
   const c = wechselAttrappe({ mitEffort: true })
   await autoAusfuehren(c.$, autoSchritte(lage(COMPACT)))
@@ -870,12 +876,9 @@ test('auto mode: the steps run as their buttons do, in order', async () => {
 test('auto mode: when the way back up fails, nothing follows', async () => {
   autoNeu()
   const a = autoAttrappe({ modellFehler: 'unknown model' })
-  await autoAusfuehren(a.$, autoSchritte(lage(`${REVIEW}\n${COMPACT}`, { vorher: VORHER })))
+  await autoAusfuehren(a.$, autoSchritte(lage('OPUS ESCALATION RECOMMENDED\n- Problem: x', { vorher: VORHER })))
   expect(a.schritte).toEqual([{ command: 'model', args: 'claude-fable-5-2' }])
   expect(a.toasts).toEqual(['Not restored: unknown model'])
-  const c = autoAttrappe({ modellFehler: 'unknown model' })
-  await autoAusfuehren(c.$, autoSchritte(lage(COMPACT, { vorher: VORHER })))
-  expect(c.schritte).toEqual([{ command: 'model', args: 'claude-fable-5-2' }])
 })
 
 // Review 2026-11-17 (P1, P9): "Stop" typed into the turn was followed by the switch and the order;
@@ -1153,13 +1156,13 @@ test('parallel review: its start moves the row on to the compaction; its result 
   expect(autoSchritte(lage(tabelle)).schritte).toEqual([])
 })
 
-test('parallel review in auto mode: review and compaction in one chain, the way up first', () => {
+test('parallel review in auto mode: review and compaction in one chain, on the session\'s model', () => {
   const antwort = `${PARALLEL}\n${COMPACT}`
   const plan = autoSchritte(lage(antwort))
   expect(plan.wartet).toBe(null)
   expect(plan.schritte.map(s => s.art)).toEqual(['review', 'compact'])
   expect(plan.schritte[1]).toEqual({ art: 'compact', befehl: COMPACT_BEFEHL, weiter: true })
-  expect(autoSchritte(lage(antwort, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'review', 'compact'])
+  expect(autoSchritte(lage(antwort, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['review', 'compact'])
   // a question: compacted, but no order to go on
   expect(autoSchritte(lage(`**Open:** Shall I push?\n\n${antwort}`)).schritte[1]).toEqual({ art: 'compact', befehl: COMPACT_BEFEHL, weiter: false })
   // without a compact hint the review alone; without the field the compaction waits for the result, as before
@@ -1192,7 +1195,7 @@ test('parallel review: the reviewer is what its own turn started; any other agen
   expect(hintergrundVorbei('One line.', [], start)).toBe(true)
   // with the reviewer excepted a Next hint and the compaction go on, as without any agent
   expect(autoSchritte(lage(WEITER, { agentenLaufen: andereAgenten(['r1'], fest) })).schritte.map(s => s.art)).toEqual(['modell'])
-  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(['r1'], fest), vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'compact'])
+  expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(['r1'], fest), vorher: VORHER })).schritte.map(s => s.art)).toEqual(['compact'])
   expect(autoSchritte(lage(COMPACT, { agentenLaufen: andereAgenten(['r1', 'y'], fest) })).wartet).toBe('agenten')
   // M2: another agent at work when the recommendation comes: the review starts, the compaction waits
   expect(autoSchritte(lage(`${PARALLEL}\n${COMPACT}`, { agentenLaufen: true }))).toEqual({
