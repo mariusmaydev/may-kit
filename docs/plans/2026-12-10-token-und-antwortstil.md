@@ -28,7 +28,7 @@ Ziel:
 
 - **D1:** Review und Komprimieren am Etappenende laufen auf dem laufenden Modell (meist Sonnet). Das Panel schaltet nur noch bei einer Eskalation hoch. Auf Opus geht es über `**Next:** … Phase: planning`, dann schon auf dem kleinen Kontext.
 - **D2:** higgsfield und linkedin verlassen den User-Scope. Sie werden nur noch lokal in `C:\Users\avatis` eingetragen.
-- **D3 (mit Freigabe des Plans):** Im planner gehen die Plugins stripe, session-report, skill-creator, claude-security und context7 aus (0 Aufrufe in 14 Tagen; context7 ist zudem nicht angemeldet). Der MCP-Server notion geht ebenfalls aus (0 Aufrufe). vercel bleibt (18 Aufrufe).
+- **D3 (mit Freigabe des Plans):** Im planner gehen die Plugins stripe, session-report, skill-creator, claude-security und context7 aus (0 Aufrufe in 14 Tagen; context7 ist zudem nicht angemeldet). Der MCP-Server notion geht ebenfalls aus (0 Aufrufe). vercel bleibt (18 Aufrufe). **Korrektur 2026-12-10 (Marius): stripe bleibt an**, es wird im planner selten, aber doch gebraucht (planner `2fabf6648`).
 
 ## E0 Messwerkzeug (may-kit)
 
