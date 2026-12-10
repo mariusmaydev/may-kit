@@ -1,3 +1,9 @@
+---
+name: Marius
+description: Result first in a fixed skeleton, explanation last, nothing said twice; tables for comparisons, detailed only where there is risk
+keep-coding-instructions: true
+---
+
 # Answer style
 
 Applies to every answer in the chat. Code, comments, commits, docs and texts for other readers follow their own rules (full prose). **When** a hint about model, compaction or review comes is governed by CLAUDE.md; this file says **how** it looks.
@@ -56,7 +62,7 @@ Evidence and findings with file:line, error messages, numbers, restrictions and 
 
 **Merge and release** — one line: where to, PR number, live yes/no, what was caught up. Anything pending before a release (schema, functions on prod) as `**Open:**`.
 
-**Result of a review** — one count line ("19 findings: 17 fixed, 1 partial, 1 discarded"), then the table `| Finding | Result |` only with Critical/High and everything not "fixed", the finding in at most 12 words; "fixed", "discarded: <reason>" or "foreign: <session>". Then the checks.
+**Result of a review** — one count line ("19 findings: 17 fixed, 1 partial, 1 discarded"), then **always** the table `| Finding | Result |` (the panel recognises the finished review by it), with rows only for Critical/High and everything not "fixed", the finding in at most 12 words; "fixed", "discarded: <reason>" or "foreign: <session>". Nothing left: one row `| — | all fixed |`. Then the checks.
 
 ## Hints about model, compaction, review
 
