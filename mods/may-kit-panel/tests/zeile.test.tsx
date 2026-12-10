@@ -10,7 +10,7 @@ const BAND = {
   props: { hasSurvey: false, isWorking: false, maxRows: 3, bodyColumns: 80, scroll: { offset: 0, bodyRows: 3 } },
 } as const
 
-const ORDER = 'Start review: commits 3f2a1b9, subagent Opus/high. Fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate (CLAUDE.md §5).'
+const ORDER = 'Start review: commits 3f2a1b9, subagent Opus/high. Findings per CLAUDE.md §5: fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate, on Opus decide yourself.'
 
 // Without a `language` setting the panel speaks English.
 test('the row shows Model + Effort, Review and Compact, on every surface', async ($, on) => {
@@ -885,7 +885,7 @@ const PARALLEL_ANTWORT = [
   '```',
 ].join('\n')
 const ORDER_PARALLEL =
-  'Start review (parallel): commits 3f2a1b9, subagent Opus/high, in the background. Do not wait for it, end the turn with one line. When the result comes: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate (CLAUDE.md §5).'
+  'Start review (parallel): commits 3f2a1b9, subagent Opus/high, in the background. Do not wait for it, end the turn with one line. When the result comes: findings per CLAUDE.md §5: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate, on Opus decide yourself.'
 const WEITER_AUFTRAG = 'Compacted. Continue with the next section.'
 
 test('auto mode, review in the background: the review, the compaction once its turn ended, the order to go on; its result compacts nothing', async ($, on) => {

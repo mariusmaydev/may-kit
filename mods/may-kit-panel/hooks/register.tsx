@@ -100,9 +100,9 @@ const DE = {
   umsetzen: (plan: string | null, modell: string, effort: string) => `Umsetzen${plan ? ` nach Plan ${plan}` : ''} (jetzt ${modell} ${effort}).`,
   planen: (modell: string, effort: string) => `Planen (jetzt ${modell} ${effort}).`,
   reviewStarten: (shas: string, modell: string, effort: string) =>
-    `Review starten: Commits ${shas}, Subagent ${modell}/${effort}. Low/Medium in deinen Dateien beheben, testen, committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).`,
+    `Review starten: Commits ${shas}, Subagent ${modell}/${effort}. Befunde nach CLAUDE.md §5: Low/Medium in deinen Dateien beheben, testen, committen; Critical/High in den Plan schreiben und eskalieren, auf Opus selbst entscheiden.`,
   reviewStartenParallel: (shas: string, modell: string, effort: string) =>
-    `Review starten (parallel): Commits ${shas}, Subagent ${modell}/${effort}, im Hintergrund. Warte nicht darauf, beende die Runde mit einer Zeile. Kommt das Ergebnis: Low/Medium in deinen Dateien beheben und getrennt committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).`,
+    `Review starten (parallel): Commits ${shas}, Subagent ${modell}/${effort}, im Hintergrund. Warte nicht darauf, beende die Runde mit einer Zeile. Kommt das Ergebnis: Befunde nach CLAUDE.md §5: Low/Medium in deinen Dateien beheben und getrennt committen; Critical/High in den Plan schreiben und eskalieren, auf Opus selbst entscheiden.`,
   weiter: 'Komprimiert. Weiter mit dem nächsten Abschnitt.',
   release: 'Release nach production',
   modusSchnell: 'Modus schnell',
@@ -249,9 +249,9 @@ const EN: typeof DE = {
   umsetzen: (plan: string | null, modell: string, effort: string) => `Implement${plan ? ` per plan ${plan}` : ''} (now ${modell} ${effort}).`,
   planen: (modell: string, effort: string) => `Plan the task (now ${modell} ${effort}).`,
   reviewStarten: (shas: string, modell: string, effort: string) =>
-    `Start review: commits ${shas}, subagent ${modell}/${effort}. Fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate (CLAUDE.md §5).`,
+    `Start review: commits ${shas}, subagent ${modell}/${effort}. Findings per CLAUDE.md §5: fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate, on Opus decide yourself.`,
   reviewStartenParallel: (shas: string, modell: string, effort: string) =>
-    `Start review (parallel): commits ${shas}, subagent ${modell}/${effort}, in the background. Do not wait for it, end the turn with one line. When the result comes: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate (CLAUDE.md §5).`,
+    `Start review (parallel): commits ${shas}, subagent ${modell}/${effort}, in the background. Do not wait for it, end the turn with one line. When the result comes: findings per CLAUDE.md §5: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate, on Opus decide yourself.`,
   weiter: 'Compacted. Continue with the next section.',
   release: 'Release to production',
   modusSchnell: 'Mode fast',
@@ -640,7 +640,8 @@ export type AutoWartet = null | 'frage' | 'agenten'
  */
 export function autoSchritte(l: AutoLage): { schritte: AutoSchritt[]; wartet: AutoWartet } {
   const frage = offeneFrage(l.antwort) || (l.schluss !== undefined && offeneFrage(l.schluss))
-  if (l.wahl && modellAus(l.antwort)) {
+  // an escalation decides, not a Next hint beside it: that would send "implement per plan" (review 2026-12-10, M1)
+  if (l.wahl && modellAus(l.antwort) && !eskaliert(l.antwort)) {
     if (frage) return { schritte: [], wartet: 'frage' }
     // its result would come in after the compaction, on the other model
     if (l.agentenLaufen) return { schritte: [], wartet: 'agenten' }
@@ -1019,7 +1020,7 @@ export async function modellWechseln($: Dollar, wahl: Modellwahl, s?: Sperre, ak
     // no order point: /model and /effort need no network, so a pause lets them run and holds the order
     if (await halt?.(false)) return
     // saved only now: a switch that stopped before /model leaves nothing to go back from. And only on a
-    // switch that does not go up: auto mode goes "back up" to it where a stage ends, and from a switch up
+    // switch that does not go up: auto mode goes "back up" to it for an escalation, and from a switch up
     // (Sonnet → Opus for a planning) that would lead down
     const gemerkt = vorWechsel && modellRang(wahl.modell) <= modellRang(vorWechsel.modell) ? await vorherMerken($, vorWechsel) : false
     try {
@@ -1242,7 +1243,7 @@ export async function autoAusfuehren(
     for (const s of plan.schritte) {
       if (await halt()) return
       // The way back up sends no order and starts no turn: it is not counted. If it fails, nothing
-      // follows: review and compaction must not run on the weaker model.
+      // follows: the escalation must not be taken over by the model that raised it.
       if (s.art === 'zurueck') {
         if (!(await modellZuruecksetzen($, s.auf, undefined, spr))) return
         continue

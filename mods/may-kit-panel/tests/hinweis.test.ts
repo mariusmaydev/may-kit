@@ -90,8 +90,8 @@ const COMPACT_DE = [
   '```',
 ].join('\n')
 
-const ORDER_EN = 'Start review: commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh. Fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate (CLAUDE.md §5).'
-const ORDER_DE = 'Review starten: Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh. Low/Medium in deinen Dateien beheben, testen, committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).'
+const ORDER_EN = 'Start review: commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh. Findings per CLAUDE.md §5: fix Low/Medium in your files, test, commit; write Critical/High into the plan and escalate, on Opus decide yourself.'
+const ORDER_DE = 'Review starten: Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh. Befunde nach CLAUDE.md §5: Low/Medium in deinen Dateien beheben, testen, committen; Critical/High in den Plan schreiben und eskalieren, auf Opus selbst entscheiden.'
 
 test('the panel speaks German only when the language setting says so', async () => {
   for (const wert of ['german', 'German', 'deutsch', 'de', 'de-DE']) expect(spracheAus(wert)).toBe('de')
@@ -803,6 +803,10 @@ test('auto mode: an escalation goes back up with an order; on the stronger model
   expect(autoSchritte(lage(eskalation, { agentenLaufen: true }))).toEqual({ schritte: [], wartet: null })
   expect(autoSchritte(lage(eskalation, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'eskalation'])
   expect(autoSchritte(lage(eskalation)).schritte).toEqual([])
+  // M1 (review 2026-12-10): a Next hint beside the escalation does not turn it into an order to implement
+  const mitNext = `${eskalation}\n\n${WEITER}`
+  expect(autoSchritte(lage(mitNext, { vorher: VORHER })).schritte.map(s => s.art)).toEqual(['zurueck', 'eskalation'])
+  expect(autoSchritte(lage(mitNext)).schritte).toEqual([])
 })
 
 // What the chain runs on: the switch attrappe, with commands and compactions that can fail, a clock
@@ -1118,9 +1122,9 @@ test('a switch whose /model fails leaves nothing saved to go back to', async () 
 // 2026-12-09: "Parallel: Yes" in the block runs the review in the background while the next stage goes on.
 const PARALLEL = REVIEW.replace('- Commits:', '- Parallel: Yes\n- Commits:')
 const ORDER_PARALLEL_EN =
-  'Start review (parallel): commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh, in the background. Do not wait for it, end the turn with one line. When the result comes: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate (CLAUDE.md §5).'
+  'Start review (parallel): commits 3f2a1b9 7c0d4e2, subagent Opus/xhigh, in the background. Do not wait for it, end the turn with one line. When the result comes: findings per CLAUDE.md §5: fix Low/Medium in your files and commit them separately; write Critical/High into the plan and escalate, on Opus decide yourself.'
 const ORDER_PARALLEL_DE =
-  'Review starten (parallel): Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh, im Hintergrund. Warte nicht darauf, beende die Runde mit einer Zeile. Kommt das Ergebnis: Low/Medium in deinen Dateien beheben und getrennt committen; Critical/High in den Plan schreiben und eskalieren (CLAUDE.md §5).'
+  'Review starten (parallel): Commits 3f2a1b9 7c0d4e2, Subagent Opus/xhigh, im Hintergrund. Warte nicht darauf, beende die Runde mit einer Zeile. Kommt das Ergebnis: Befunde nach CLAUDE.md §5: Low/Medium in deinen Dateien beheben und getrennt committen; Critical/High in den Plan schreiben und eskalieren, auf Opus selbst entscheiden.'
 
 test('parallel review: the field decides the order; without it, or with No, everything stays as in 0.7.0', () => {
   expect(reviewInfo(PARALLEL)).toEqual({ shas: ['3f2a1b9', '7c0d4e2'], modell: 'Opus', effort: 'xhigh', parallel: true })
