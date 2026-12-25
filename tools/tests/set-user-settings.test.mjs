@@ -1,6 +1,6 @@
 /**
  * Tests of set-user-settings.cjs (BOM, empty file, invalid JSON, mod filter, second clone, atomic write,
- * backups, autoCompactWindow cap). Run: node --test tools/tests/set-user-settings.test.mjs
+ * backups, autoCompactWindow). Run: node --test tools/tests/set-user-settings.test.mjs
  * Every file lives in a temp folder; nothing of the real ~/.claude is read or written.
  */
 import assert from "node:assert/strict";
@@ -177,16 +177,17 @@ describe("set-user-settings.cjs", () => {
     assert.equal(lies(file).outputStyle, "Marius");
   });
 
-  it("R5: autoCompactWindow above 300000 is capped, a smaller one stays", () => {
+  it("autoCompactWindow is 600000 at the top level and for every model that names one", () => {
     const { file, d } = arbeitsordner(JSON.stringify({
-      modelSettings: { gross: { autoCompactWindow: 600000 }, klein: { autoCompactWindow: 200000 }, genau: { autoCompactWindow: 300000 } },
+      autoCompactWindow: 300000,
+      modelSettings: { gross: { autoCompactWindow: 900000 }, klein: { autoCompactWindow: 300000 }, auto: { autoCompactWindow: "auto" }, ohne: { effortLevel: "high" } },
     }));
     const r = lauf(file, "20261221000000", mod(d, "a"));
     assert.equal(r.status, 0, r.stderr);
-    const ms = lies(file).modelSettings;
-    assert.equal(ms.gross.autoCompactWindow, 300000);
-    assert.equal(ms.klein.autoCompactWindow, 200000);
-    assert.equal(ms.genau.autoCompactWindow, 300000);
+    const cfg = lies(file);
+    assert.equal(cfg.autoCompactWindow, 600000);
+    for (const m of ["gross", "klein", "auto"]) assert.equal(cfg.modelSettings[m].autoCompactWindow, 600000, m);
+    assert.deepEqual(cfg.modelSettings.ohne, { effortLevel: "high" });
   });
 
   it("an old model-line Stop hook entry is removed, other hooks stay", () => {
