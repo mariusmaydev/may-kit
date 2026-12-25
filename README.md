@@ -179,7 +179,7 @@ The installer links `CLAUDE.md` and `output-styles/` into `~/.claude/` and backs
 - sets `env.CLAUDE_CODE_PLUGIN_DIRS` to every mod under `mods/`, and drops entries of a renamed or removed mod or of another may-kit clone;
 - sets `language` from your system language, only if it isn't set yet (on Windows the display language, elsewhere `LC_ALL` / `LC_MESSAGES` / `LANG`);
 - removes the Stop hook entry for `hooks/model-line.mjs` an earlier version added;
-- lowers every `modelSettings.<model>.autoCompactWindow` above 300000 to 300000 (report line `capped`): a context that grows to several hundred thousand tokens is paid for again on every call.
+- sets `autoCompactWindow` to 600000, at the top level and in every `modelSettings.<model>` that names one: with a smaller window Claude Code compacts mid-step, before the panel reaches its next clean cut.
 
 It writes the file only when something changes, keeps a backup `settings.json.bak-<timestamp>` (the newest 5 of its own) and leaves a file that is no valid JSON untouched. With `CLAUDE_CONFIG_DIR` set, `install.ps1` and the tools use that folder instead of `~/.claude`. Open a **new** chat afterwards — style and mod load at session start.
 

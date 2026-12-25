@@ -179,7 +179,7 @@ Der Installer verlinkt `CLAUDE.md` und `output-styles/` nach `~/.claude/` und si
 - setzt `env.CLAUDE_CODE_PLUGIN_DIRS` auf alle Mods unter `mods/` und entfernt Einträge eines umbenannten oder entfernten Mods oder eines anderen may-kit-Klons;
 - setzt `language` aus der Systemsprache, nur wenn noch keine gesetzt ist (Windows: Anzeigesprache, sonst `LC_ALL` / `LC_MESSAGES` / `LANG`);
 - entfernt den Stop-Hook-Eintrag für `hooks/model-line.mjs` einer früheren Version;
-- senkt jedes `modelSettings.<modell>.autoCompactWindow` über 300000 auf 300000 (Berichtszeile `capped`): Ein Kontext von mehreren hunderttausend Tokens wird bei jedem Aufruf neu bezahlt.
+- setzt `autoCompactWindow` auf 600000, auf oberster Ebene und in jedem `modelSettings.<modell>`, das einen Wert nennt: Mit einem kleineren Fenster komprimiert Claude Code mitten im Schritt, bevor das Panel den nächsten sauberen Schnitt erreicht.
 
 Er schreibt die Datei nur, wenn sich etwas ändert, sichert `settings.json.bak-<Zeitstempel>` (die neuesten 5 eigenen) und lässt eine Datei mit ungültigem JSON unangetastet. Mit gesetztem `CLAUDE_CONFIG_DIR` gilt dieser Ordner statt `~/.claude`. Danach einen **neuen** Chat öffnen: Stil und Mod laden beim Sitzungsstart.
 

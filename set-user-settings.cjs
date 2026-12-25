@@ -8,8 +8,8 @@
 //     .claude-plugin/plugin.json count as mods; an entry of a mod renamed or removed in the repo, or
 //     of a mod of the same name from another clone's mods folder, is replaced or dropped.
 //   - hooks.Stop loses the entry for hooks/model-line.mjs an earlier install added (removed 2026-11-08).
-//   - modelSettings.<model>.autoCompactWindow above 300000 is capped at 300000: a session that grows
-//     past that pays for the whole context on every call.
+//   - autoCompactWindow is set to 600000, at the top level (every model without an entry of its own)
+//     and in each modelSettings.<model> that names one: lower and higher values alike.
 // Called by install.ps1:
 //   node set-user-settings.cjs <settings.json> <backup stamp> <style> <plugin dir> [<plugin dir> …]
 // The system language comes from MAY_KIT_LOCALE (install.ps1 passes the Windows display language),
@@ -117,16 +117,19 @@ if (Array.isArray(stop) && stop.some(ownsOne)) {
   report.push("removed   hook Stop model-line");
 }
 
-// autoCompactWindow: a 1M window lets the context grow until every call re-reads several hundred
-// thousand tokens (measured over 14 days in 2026-12: 22 % of the cost fell above 400k). Only a larger
-// value is lowered; a smaller one stays. Raised from 400000 to 600000 on 2026-12-15 (at 400k the
-// built-in auto-compaction fired mid-step before the panel reached its next clean cut), lowered to
-// 300000 on 2026-12-21 (review R5: sessions that grew to 600k paid for it on every call).
-const CAP = 300000;
+// autoCompactWindow: 600000 for every model, on every machine. The maintainer's standing decision
+// (2026-12-25): do NOT lower it for cost reasons. It was 400000 until 2026-12-15 and 300000 from
+// 2026-12-21 (review R5), and both times the built-in auto-compaction fired mid-step, before the
+// panel reached its next clean cut. The top-level key covers models without an entry of their own.
+const WINDOW = 600000;
+if (cfg.autoCompactWindow !== WINDOW) {
+  cfg.autoCompactWindow = WINDOW;
+  report.push(`set       autoCompactWindow ${WINDOW}`);
+}
 for (const [m, v] of Object.entries(cfg.modelSettings || {})) {
-  if (v && typeof v.autoCompactWindow === "number" && v.autoCompactWindow > CAP) {
-    v.autoCompactWindow = CAP;
-    report.push(`capped    autoCompactWindow ${m}`);
+  if (v && v.autoCompactWindow !== undefined && v.autoCompactWindow !== WINDOW) {
+    v.autoCompactWindow = WINDOW;
+    report.push(`set       autoCompactWindow ${WINDOW} (${m})`);
   }
 }
 
